@@ -1,0 +1,2 @@
+Pillow==12.1.1
+pywin32==311; sys_platform == "win32"

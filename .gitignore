@@ -1,0 +1,17 @@
+/*
+!/server.py
+!/requirements.txt
+!/web
+!/tests
+!/tools
+!/docs
+!/.github
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/CONTRIBUTING.md
+!/NOTICE.md
+!/AGENTS.md
+!/CLAUDE.md
+
+**/__pycache__/
