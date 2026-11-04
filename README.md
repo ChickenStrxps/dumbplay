@@ -18,4 +18,6 @@ Use the on-screen arrows, Select and Back, or connect a browser-supported gamepa
 ![DumbPlay control flow](docs/assets/flow.gif)
 [Still image](docs/assets/flow.png)
 
-See [development](docs/DEVELOPMENT.md), [roadmap](docs/ROADMAP.md), and [contributing](CONTRIBUTING.md).
+See [development](docs/DEVELOPMENT.md), [roadmap](docs/ROADMAP.md), [hosting plan](docs/HOSTING_PLAN.md), and [contributing](CONTRIBUTING.md).
+
+Licensed under [MIT](LICENSE). Third-party assets and dependencies retain their own licenses; see [notices](NOTICE.md).
