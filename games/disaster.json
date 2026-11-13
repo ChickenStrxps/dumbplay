@@ -1,0 +1,18 @@
+{
+  "name": "Sonic.exe: The Disaster 2D Remake",
+  "tip": "Everyone joins the same server from their own seat. Choose Join Game, leave the address as localhost and press Enter.",
+  "steps": ["Pick your controls", "Choose Join Game", "Press Enter on localhost"],
+  "actions": [
+    {"label": "Jump / Confirm", "short": "Jump", "key": "KeyZ", "pad": 0},
+    {"label": "Special 1", "short": "Sp 1", "key": "KeyX", "pad": 2},
+    {"label": "Special 2", "short": "Sp 2", "key": "KeyC", "pad": 3},
+    {"label": "Back", "short": "Esc", "key": "Escape", "pad": 1},
+    {"label": "Enter", "short": "Enter", "key": "Enter", "pad": 9},
+    {"label": "Player list", "key": "Tab", "pad": 8, "touch": false},
+    {"label": "Emote 1", "key": "KeyA", "pad": 4, "touch": false},
+    {"label": "Emote 2", "key": "KeyS", "pad": 5, "touch": false},
+    {"label": "Emote 3", "key": "KeyD", "pad": 6, "touch": false},
+    {"label": "Idle", "key": "KeyW", "pad": 7, "touch": false},
+    {"label": "Hide interface", "key": "ControlLeft", "touch": false}
+  ]
+}

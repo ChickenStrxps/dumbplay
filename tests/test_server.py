@@ -1,27 +1,78 @@
 import http.client
+import json
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 import server
 
-class ServerTest(unittest.TestCase):
+JSON = {"Content-Type": "application/json"}
+
+
+class RoomTest(unittest.TestCase):
     def setUp(self):
-        self.state=server.State("test", "secret")
-        self.http=ThreadingHTTPServer(("127.0.0.1",0),server.make_handler(self.state))
-        self.thread=threading.Thread(target=self.http.serve_forever,daemon=True);self.thread.start()
+        self.room = server.Room("secret", [server.Seat(0, title="a"), server.Seat(1, title="b")])
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.room))
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True); self.thread.start()
+
     def tearDown(self):
-        self.state.stop.set();self.http.shutdown();self.http.server_close();self.thread.join()
-    def request(self,method,path,body=None,headers={}):
-        c=http.client.HTTPConnection("127.0.0.1",self.http.server_port,timeout=2);c.request(method,path,body,headers);r=c.getresponse();data=r.read();c.close();return r.status,data
-    def test_access_and_control_validation(self):
-        self.assertEqual(self.request("GET","/wrong")[0],404)
-        self.assertIn(b"DumbPlay",self.request("GET","/secret")[1])
-        self.assertEqual(self.request("POST","/secret/control",'{"key":"up"}',{"Content-Type":"text/plain"})[0],415)
-        self.assertEqual(self.request("POST","/secret/control",'{"key":"bad"}',{"Content-Type":"application/json"})[0],400)
-        self.assertEqual(self.request("POST","/secret/control",'{"key":"up"}',{"Content-Type":"application/json"})[0],204)
-        self.assertEqual(self.state.controls.get_nowait(),"up")
-    def test_queue_overflow(self):
-        for _ in range(30): self.state.controls.put_nowait("up")
-        self.assertEqual(self.request("POST","/secret/control",'{"key":"up"}',{"Content-Type":"application/json"})[0],429)
+        self.room.stop.set(); self.http.shutdown(); self.http.server_close(); self.thread.join()
+
+    def request(self, method, path, body=None, headers=JSON):
+        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+        c.request(method, path, json.dumps(body) if body is not None else None, headers if body is not None else {})
+        r = c.getresponse(); data = r.read(); c.close(); return r.status, data, r.headers
+
+    def join(self, client): return self.request("POST", "/secret/join", {"client": client})
+
+    def test_page_and_files_need_the_token(self):
+        self.assertEqual(self.request("GET", "/wrong")[0], 404)
+        self.assertEqual(self.request("GET", "/secretive")[0], 404)
+        self.assertIn(b"DumbPlay", self.request("GET", "/secret")[1])
+        self.assertEqual(self.request("GET", "/secret/fonts/IBMPlexMono.ttf")[0], 200)
+        self.assertEqual(self.request("GET", "/secret/../server.py")[0], 404)
+        self.assertEqual(self.request("GET", "/secret/%2e%2e/server.py")[0], 404)
+
+    def test_each_browser_gets_its_own_seat(self):
+        first = json.loads(self.join("browser-one")[1])
+        self.assertEqual((first["seat"], first["game"]["name"]), (1, "Shared window"))
+        self.assertEqual(json.loads(self.join("browser-two")[1])["seat"], 2)
+        self.assertEqual(json.loads(self.join("browser-one")[1])["seat"], 1)
+        self.assertEqual(self.join("browser-three")[0], 409)
+        self.assertEqual(self.request("POST", "/secret/leave", {"client": "browser-one"})[0], 204)
+        self.assertEqual(json.loads(self.join("browser-three")[1])["seat"], 1)
+
+    def test_idle_seat_is_freed_and_keys_released(self):
+        seat = self.room.join("browser-one", now=100)
+        self.room.press(seat, [("KeyZ", True)])
+        self.assertIs(self.room.join("browser-two", now=100 + server.SEAT_TIMEOUT + 1), seat)
+        self.assertEqual(seat.pending, [("KeyZ", True), ("KeyZ", False)])
+        self.assertEqual(seat.held, set())
+
+    def test_input_reaches_only_the_owners_seat(self):
+        self.join("browser-one"); self.join("browser-two")
+        send = lambda client, seat, events: self.request("POST", "/secret/input", {"client": client, "seat": seat, "events": events})[0]
+        self.assertEqual(send("browser-one", 1, [["KeyZ", True], ["KeyZ", True], ["F4", True], ["ArrowLeft", True], ["KeyZ", False]]), 204)
+        self.assertEqual(self.room.seats[0].pending, [("KeyZ", True), ("ArrowLeft", True), ("KeyZ", False)])
+        self.assertEqual(self.room.seats[0].held, {"ArrowLeft"})
+        self.assertEqual(send("browser-two", 1, [["KeyZ", True]]), 410)
+        self.assertEqual(self.room.seats[1].pending, [])
+        self.assertEqual(send("browser-one", 1, "nope"), 400)
+        self.assertEqual(self.request("POST", "/secret/input", {"client": "browser-one"}, {"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.request("POST", "/secret/input", {"client": "x"})[0], 400)
+
+    def test_frames_are_private_and_wait_for_changes(self):
+        self.join("browser-one")
+        self.assertEqual(self.request("GET", "/secret/frame?seat=1&client=browser-two")[0], 410)
+        self.room.seats[0].publish(b"jpeg-one")
+        status, data, headers = self.request("GET", "/secret/frame?seat=1&client=browser-one&after=0")
+        self.assertEqual((status, data, headers["X-Seq"]), (200, b"jpeg-one", "1"))
+        threading.Timer(.2, self.room.seats[0].publish, [b"jpeg-two"]).start()
+        self.assertEqual(self.request("GET", "/secret/frame?seat=1&client=browser-one&after=1")[1], b"jpeg-two")
+        self.assertEqual(json.loads(self.request("GET", "/secret/seats")[1])[0], {"seat": 1, "taken": True, "ready": True})
+
+    def test_bundled_profiles_load(self):
+        game = server.load_game("disaster")
+        self.assertTrue(all(action["key"] in server.VK for action in game["actions"]))
+
 
 if __name__ == "__main__": unittest.main()

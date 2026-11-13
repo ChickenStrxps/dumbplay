@@ -3,17 +3,68 @@
 ![DumbPlay animated overview](docs/assets/hero.gif)
 [Still image](docs/assets/hero.png)
 
-Share a Windows game window with friends in a browser, with touch controls and a connected browser gamepad. DumbPlay is an early prototype: it sends a small set of keyboard navigation keys to the selected window.
+Give friends one link and let each of them play a game running on your Windows PC, from a browser on a computer, phone or console. Every player gets their own seat: a private screen, their own controls and their own sound. The games stay out of your way while you keep using the PC.
 
 ## Start
 
-On Windows, install Python, then run `python -m pip install -r requirements.txt` and `python server.py --title "Exact window title"`. Open the printed local link. To share it across the internet, supply your own authenticated HTTPS tunnel and append the printed token path to that tunnel's URL. Stop the server with Ctrl+C.
+Install Python on Windows, then run `python -m pip install -r requirements.txt`.
 
-Anyone with the link can see the window and send controls. Share it only with trusted people. It binds to localhost, and does not create a tunnel or account for you. The link changes on restart.
+**A room where everyone gets their own copy of a game:**
 
-## Controls and limitations
+```
+python server.py --exe "C:\Games\Game\game.exe" --seats 4
+```
 
-Use the on-screen arrows, Select and Back, or connect a browser-supported gamepad and press a button to activate it. The D-pad and left stick map to arrows; A and B map to Enter and Escape. This is keyboard emulation, not a virtual Xbox controller. Many games ignore window messages, some windows cannot be captured, and fullscreen exclusive games may fail. The window must be open on the normal Windows desktop. Game audio requires a separately built, compatible process-loopback helper: pass `--audio-helper PATH --pid PROCESS_ID`. The helper must stream 44.1 kHz stereo PCM WAV to the named pipe supplied as its third argument. Audio capture and TV casting are not bundled. Frame-rate and latency suit menus and casual games, not fast action.
+DumbPlay starts one copy per seat and keeps them off your desktop, taskbar and Alt+Tab list, without taking focus from what you are doing. It needs no virtual machine. The game must allow several copies to run at once.
+
+**One window you already have open:**
+
+```
+python server.py --title "Exact window title"
+```
+
+Open the printed local link. To share it across the internet, supply your own authenticated HTTPS tunnel and append the printed token path to that tunnel's URL. Everyone uses the same link; each browser is given the next free seat and keeps it if the page reloads. Stop the room with Ctrl+C, which also closes the games it started.
+
+Anyone with the link can watch a seat and send it controls. Share it only with trusted people. DumbPlay binds to localhost and does not create a tunnel or account for you. The link changes on restart.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `--seats N` | Copies of `--exe` to run, 1 to 8. |
+| `--game NAME` | Control guide shown to players: a bundled name such as `disaster`, or a path to your own JSON profile. |
+| `--with PATH` | Extra program to run with the room, such as the game's own server. |
+| `--audio-helper PATH` | Stream each seat's game sound to its player (see Sound). |
+| `--visible` | Leave launched windows on the desktop. |
+| `--host-sound` | Let launched games play on your own speakers too. |
+
+### Sonic.exe: The Disaster 2D Remake
+
+Install the game with its launcher, then point the room at the game and its bundled server:
+
+```
+python server.py --game disaster --seats 4 --exe "PATH\game\Sonicexe The Disaster 2D Remake.exe" --with "PATH\server\BetterServer.exe"
+```
+
+Players choose Join Game and press Enter on `localhost` to meet in the same lobby. Each player should pick a different nickname under Options.
+
+## Controls
+
+The page has a Controls menu with three choices, and shows what every button does for the one selected:
+
+- **Keyboard**: keys are held and released exactly as pressed, and letters and numbers work for typing in the game.
+- **Controller**: any gamepad the browser supports; it connects when a button is pressed.
+- **Touch buttons**: an arrow pad and action buttons under the picture, for phones and tablets.
+
+A game profile names the game's actions and maps them to keys and controller buttons. See [`games/disaster.json`](games/disaster.json) for the format. Without a profile, players get arrows, Enter and Escape plus the whole keyboard.
+
+## Sound
+
+Launched games are turned down to near silence on your speakers so they do not interrupt you. To let players hear their own game, pass `--audio-helper PATH` with a process-loopback helper that you build separately. DumbPlay runs it as `PATH PROCESS_ID includetree PIPE` and expects a 44.1 kHz stereo WAV stream on that named pipe, as 32-bit float or 16-bit PCM. Use 32-bit float: the players' browsers turn the quiet signal back up, which only stays clean in float. With `--title`, also pass `--pid PROCESS_ID`. The helper is not bundled.
+
+## Limitations
+
+DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Picture is sent as JPEG frames at up to 30 per second, which suits casual and retro games more than fast competitive ones. Console browsers have not been tested, and TV casting is not included.
 
 ![DumbPlay control flow](docs/assets/flow.gif)
 [Still image](docs/assets/flow.png)
