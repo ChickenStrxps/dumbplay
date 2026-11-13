@@ -64,7 +64,7 @@ Launched games are turned down to near silence on your speakers so they do not i
 
 ## Limitations
 
-DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Picture is sent as JPEG frames at up to 30 per second, which suits casual and retro games more than fast competitive ones. Console browsers have not been tested, and TV casting is not included.
+DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Picture is sent as JPEG frames at up to 60 per second over a WebSocket, with keys sent back the same way. That suits casual and retro games more than fast competitive ones, and a slow connection still means delay. Console browsers have not been tested, and TV casting is not included.
 
 ![DumbPlay control flow](docs/assets/flow.gif)
 [Still image](docs/assets/flow.png)

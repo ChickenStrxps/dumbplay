@@ -2,10 +2,14 @@
 window, streamed to their browser and driven by their own controls.
 Windows host required for capture and input."""
 import argparse
+import base64
+import hashlib
 import io
 import json
+import math
 import queue
 import secrets
+import struct
 import subprocess
 import threading
 import time
@@ -16,8 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / 'web'
-SEAT_TIMEOUT = 20  # seconds without a frame request before a seat frees up
-MAX_FPS = 30
+SEAT_TIMEOUT = 20  # seconds without hearing from a player before a seat frees up
+MAX_FPS = 60
+WINDOW = 3  # fewest frames a player may have on the way at once; beyond the limit, older frames are skipped
 HOST_LEVEL = 1e-4  # launched games play this quietly on the host's own speakers (-80 dB)
 TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.ttf': 'font/ttf', '.txt': 'text/plain'}
 
@@ -62,6 +67,7 @@ class Seat:
         self.sound = None  # 'f32' or 's16' once the audio helper is connected
         self.started = 0.0
         self.lock = threading.Lock()
+        self.keys = threading.Lock()  # keeps key messages in order across threads
 
     def publish(self, frame):
         with self.cond:
@@ -116,13 +122,14 @@ class Room:
         return seat if client and seat.owner == client else None
 
     def press(self, seat, events):
-        """Queue key changes for a seat, dropping repeats and unknown keys."""
+        """Pass key changes to a seat's window straight away, dropping repeats and unknown keys."""
         with seat.lock:
             for code, down in events:
                 if code not in VK or len(seat.pending) > 200: continue
                 if bool(down) == (code in seat.held): continue
                 (seat.held.add if down else seat.held.discard)(code)
                 seat.pending.append((code, bool(down)))
+        if seat.hwnd: send_keys(seat)  # no waiting for the next captured frame
 
     def summary(self):
         return [{'seat': s.index + 1, 'taken': bool(s.owner), 'ready': bool(s.frame)} for s in self.seats]
@@ -215,12 +222,13 @@ def grab(hwnd):
 def send_keys(seat):
     import ctypes
     import win32con, win32gui
-    with seat.lock: events, seat.pending = seat.pending, []
-    for code, down in events:
-        vk = VK[code]
-        lparam = 1 | ctypes.windll.user32.MapVirtualKeyW(vk, 0) << 16 | (1 << 24 if vk in EXTENDED else 0)
-        if not down: lparam |= 0xC0000000
-        win32gui.PostMessage(seat.hwnd, win32con.WM_KEYDOWN if down else win32con.WM_KEYUP, vk, lparam)
+    with seat.keys:
+        with seat.lock: events, seat.pending = seat.pending, []
+        for code, down in events:
+            vk = VK[code]
+            lparam = 1 | ctypes.windll.user32.MapVirtualKeyW(vk, 0) << 16 | (1 << 24 if vk in EXTENDED else 0)
+            if not down: lparam |= 0xC0000000
+            win32gui.PostMessage(seat.hwnd, win32con.WM_KEYDOWN if down else win32con.WM_KEYUP, vk, lparam)
 
 
 def run_seat(room, seat):
@@ -255,7 +263,7 @@ def run_seat(room, seat):
                     seat.publish(data.getvalue())
         except Exception as exc:
             print(f'Seat {seat.index + 1}:', exc, flush=True); room.stop.wait(.5)
-        time.sleep(max(.002, 1 / MAX_FPS - (time.monotonic() - started)))
+        time.sleep(max(.001, 1 / MAX_FPS - (time.monotonic() - started)))
     if seat.proc: seat.proc.terminate()
 
 
@@ -326,6 +334,7 @@ def make_handler(room):
     base = '/' + room.token
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
+        disable_nagle_algorithm = True  # headers and body go out as two writes; do not hold the second back
 
         def handle(self):
             try: super().handle()
@@ -356,10 +365,85 @@ def make_handler(room):
                 return data
             except (ValueError, TypeError): self.reply(400); return None
 
+        def events(self, events):
+            if not isinstance(events, list) or len(events) > 64: raise ValueError()
+            return [(str(code), bool(down)) for code, down in events]
+
+        def ws_send(self, opcode, data=b''):
+            size = len(data)
+            head = bytes([0x80 | opcode]) + (bytes([size]) if size < 126 else b'\x7e' + struct.pack('>H', size) if size < 65536 else b'\x7f' + struct.pack('>Q', size))
+            with self.ws_lock: self.wfile.write(head + data)
+
+        def ws_push(self, seat, client, state):
+            """Send each new frame as soon as it exists. The number allowed on the way at once
+            covers the player's own round trip plus two, so a distant player still gets full
+            speed while a slow link skips to the newest frame instead of falling behind."""
+            sent = 0
+            limit = lambda: WINDOW if state['trip'] == math.inf else min(20, max(WINDOW, math.ceil(state['trip'] * MAX_FPS) + 2))
+            try:
+                while not room.stop.is_set() and not state['closed']:
+                    if seat.owner != client: self.ws_send(8, struct.pack('>H', 4010)); break
+                    with state['cond']:
+                        if not state['cond'].wait_for(lambda: state['sent'] - state['acked'] < limit() or state['closed'], 2): self.ws_send(9); continue
+                    seq, frame = seat.wait_frame(sent, 2)
+                    if frame:
+                        sent = seq
+                        with state['cond']: state['sent'] += 1; state['times'].append(time.monotonic())
+                        self.ws_send(2, frame)
+                    elif not seat.frame: self.ws_send(1, b'{"ready":false}')
+                    else: self.ws_send(9)  # nothing moved on screen; check the player is still there
+            except OSError: pass
+            finally:
+                state['closed'] = True
+                try: self.connection.shutdown(2)
+                except OSError: pass
+
+        def websocket(self, seat, client):
+            """One connection per player: frames go out, keys and frame receipts come in."""
+            key = self.headers.get('Sec-WebSocket-Key', '')
+            if self.headers.get('Upgrade', '').lower() != 'websocket' or not key: self.reply(400); return
+            accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            self.close_connection = True
+            self.send_response(101); self.send_header('Upgrade', 'websocket'); self.send_header('Connection', 'Upgrade'); self.send_header('Sec-WebSocket-Accept', accept); self.end_headers()
+            self.connection.settimeout(SEAT_TIMEOUT)
+            self.ws_lock = threading.Lock()
+            state = {'sent': 0, 'acked': 0, 'closed': False, 'cond': threading.Condition(), 'times': [], 'trip': math.inf}
+            threading.Thread(target=self.ws_push, args=(seat, client, state), daemon=True).start()
+            try:
+                while not state['closed']:
+                    first, second = self.rfile.read(2)
+                    size = second & 0x7f
+                    if not first & 0x80 or not second & 0x80 or size > 125 and (size := struct.unpack('>H', self.rfile.read(2))[0] if size == 126 else 1 << 62) > 4096: break
+                    mask = self.rfile.read(4); data = self.rfile.read(size)
+                    if len(data) != size: break
+                    data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+                    opcode = first & 0x0f
+                    if opcode == 8 or seat.owner != client: break
+                    seat.seen = time.monotonic()
+                    if opcode == 9: self.ws_send(10, data)
+                    if opcode != 1: continue
+                    message = json.loads(data)
+                    if 'a' in message:
+                        with state['cond']:
+                            if state['times']: state['acked'] += 1; state['trip'] = min(state['trip'], time.monotonic() - state['times'].pop(0))
+                            state['cond'].notify_all()
+                    if 'e' in message: room.press(seat, self.events(message['e']))
+                    if 'p' in message: self.ws_send(1, json.dumps({'p': float(message['p'])}).encode())
+            except (OSError, ValueError, TypeError, OverflowError): pass
+            finally:
+                state['closed'] = True
+                with state['cond']: state['cond'].notify_all()
+
         def do_GET(self):
             path, query = self.route()
             if path is None: self.reply(404); return
             if path == '': path = '/index.html'
+            if path == '/ws':
+                try: seat = room.owned(int(query.get('seat', '')) - 1, query.get('client'))
+                except ValueError: seat = None
+                if not seat: self.reply(410); return
+                seat.seen = time.monotonic()
+                self.websocket(seat, query.get('client')); return
             if path == '/frame':
                 try: seat = room.owned(int(query.get('seat', '')) - 1, query.get('client'))
                 except ValueError: seat = None
@@ -407,11 +491,9 @@ def make_handler(room):
             elif path == '/leave':
                 room.leave(data['client']); self.reply(204)
             else:
-                events = data.get('events')
                 try:
                     seat = room.owned(int(data.get('seat')) - 1, data['client'])
-                    if not isinstance(events, list) or len(events) > 64: raise ValueError()
-                    events = [(str(code), bool(down)) for code, down in events]
+                    events = self.events(data.get('events'))
                 except (ValueError, TypeError, OverflowError): self.reply(400); return
                 if not seat: self.reply(410); return
                 room.press(seat, events); self.reply(204)

@@ -1,5 +1,9 @@
+import base64
 import http.client
 import json
+import os
+import socket
+import struct
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -40,6 +44,43 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.join("browser-three")[0], 409)
         self.assertEqual(self.request("POST", "/secret/leave", {"client": "browser-one"})[0], 204)
         self.assertEqual(json.loads(self.join("browser-three")[1])["seat"], 1)
+
+    def socket(self, client, seat=1):
+        s = socket.create_connection(("127.0.0.1", self.http.server_port), timeout=5)
+        s.sendall(f"GET /secret/ws?seat={seat}&client={client} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head: head += s.recv(1)
+        return s, int(head.split()[1])
+
+    def say(self, s, message, opcode=1):
+        data, mask = json.dumps(message).encode(), os.urandom(4)
+        s.sendall(bytes([0x80 | opcode, 0x80 | len(data)]) + mask + bytes(b ^ mask[i & 3] for i, b in enumerate(data)))
+
+    def hear(self, s):
+        """Next frame that is not a keep-alive ping, as (opcode, payload)."""
+        while True:
+            first, size = s.recv(2)
+            if size == 126: size = struct.unpack(">H", s.recv(2))[0]
+            data = b""
+            while len(data) < size: data += s.recv(size - len(data))
+            if first & 0x0f != 9: return first & 0x0f, data
+
+    def test_socket_pushes_frames_and_takes_keys(self):
+        self.join("browser-one"); self.join("browser-two")
+        s, status = self.socket("browser-two"); s.close()
+        self.assertEqual(status, 410)
+        seat = self.room.seats[0]; seat.publish(b"frame-1")
+        s, status = self.socket("browser-one")
+        self.assertEqual((status, self.hear(s)), (101, (2, b"frame-1")))
+        for n in range(2, 2 + server.WINDOW + 2): seat.publish(b"frame-%d" % n); threading.Event().wait(.05)
+        got = [self.hear(s)[1] for _ in range(server.WINDOW - 1)]
+        self.assertEqual(got, [b"frame-2", b"frame-3"][:server.WINDOW - 1])
+        self.say(s, {"p": 5}); self.assertEqual(self.hear(s), (1, b'{"p": 5.0}'))  # nothing more arrives until receipts do
+        self.say(s, {"a": 1}); self.assertEqual(self.hear(s)[1], b"frame-%d" % (server.WINDOW + 3))  # then the newest, not the backlog
+        self.say(s, {"e": [["KeyZ", True], ["F4", True]]}); self.say(s, {"p": 6}); self.hear(s)
+        self.assertEqual(seat.held, {"KeyZ"})
+        self.room.leave("browser-one")
+        self.assertEqual(self.hear(s), (8, struct.pack(">H", 4010))); s.close()
 
     def test_reloading_browser_can_ask_for_its_old_seat(self):
         self.join("browser-one"); self.join("browser-two")

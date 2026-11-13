@@ -199,20 +199,50 @@ function describe() {
   bindTouch(); setScheme(scheme);
 }
 
-/* Picture: one long-poll request per frame keeps latency low through any proxy */
-const ctx = $('screen').getContext('2d'); let shown = 0, fpsAt = performance.now(), ping = null;
+/* Picture: the host pushes each new frame over one WebSocket, so frame rate does not depend
+   on ping. Every frame is acknowledged on arrival; if frames arrive faster than they can be
+   drawn, only the newest is drawn. Browsers or proxies without WebSocket fall back to one
+   request per frame. */
+const ctx = $('screen').getContext('2d'); let shown = 0, fpsAt = performance.now(), ping = null, ws = null, wsFails = 0;
+async function paint(blob) {
+  const image = await createImageBitmap(blob);
+  if ($('screen').width !== image.width || $('screen').height !== image.height) { $('screen').width = image.width; $('screen').height = image.height; }
+  ctx.drawImage(image, 0, 0); image.close?.(); shown++; overlay(); setStatus('live', 'Live');
+}
+const starting = () => { setStatus('wait', 'Starting'); overlay('Starting your game', 'The host PC is opening your copy. It appears here on its own.'); };
+function tell(message) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
+function stream() {
+  return new Promise(done => {
+    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}/ws?seat=${seat}&client=${client}`);
+    let opened = false, latest = null, busy = false;
+    s.binaryType = 'blob';
+    s.onopen = () => { opened = true; wsFails = 0; ws = s; flush(); };
+    s.onmessage = async e => {
+      if (typeof e.data === 'string') { const m = JSON.parse(e.data); if (m.p) ping = Math.round(performance.now() - m.p); if (m.ready === false) starting(); return; }
+      s.send('{"a":1}'); latest = e.data;
+      if (busy) return; busy = true;
+      while (latest) { const blob = latest; latest = null; try { await paint(blob); } catch {} }
+      busy = false;
+    };
+    s.onclose = e => { if (ws === s) ws = null; if (e.code === 4010) lost(); else if (!opened) wsFails++; done(); };
+  });
+}
+setInterval(() => tell({p: performance.now()}), 1000);
 async function watch() {
   for (;;) {
     if (!seat) { await join(); continue; }
+    if (window.WebSocket && wsFails < 3) {
+      await stream();
+      if (seat) { setStatus('down', 'Reconnecting'); if (wsFails) overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await new Promise(r => setTimeout(r, 500)); }
+      continue;
+    }
     try {
       const res = await fetch(`${base}/frame?seat=${seat}&client=${client}&after=${seq}`, {cache: 'no-store'});
       if (res.status === 410) { lost(); continue; }
       if (res.status === 200) {
         seq = +res.headers.get('X-Seq');
-        const image = await createImageBitmap(await res.blob());
-        if ($('screen').width !== image.width || $('screen').height !== image.height) { $('screen').width = image.width; $('screen').height = image.height; }
-        ctx.drawImage(image, 0, 0); image.close?.(); shown++; overlay(); setStatus('live', 'Live');
-      } else if (res.headers.get('X-Ready') === '0') { setStatus('wait', 'Starting'); overlay('Starting your game', 'The host PC is opening your copy. It appears here on its own.'); }
+        await paint(await res.blob());
+      } else if (res.headers.get('X-Ready') === '0') starting();
       else if (!res.ok) throw Error(res.status);
     } catch { setStatus('down', 'Reconnecting'); overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await new Promise(r => setTimeout(r, 1000)); }
   }
@@ -221,7 +251,7 @@ setInterval(() => { const now = performance.now(); const fps = Math.round(shown 
   $('stats').innerHTML = $('status').dataset.state === 'live' ? `· <b>${fps}</b> fps${ping === null ? '' : ` · <b>${ping}</b> ms`}` : ''; }, 1000);
 setInterval(() => fetch(base + '/seats', {cache: 'no-store'}).then(r => r.json()).then(drawSeats).catch(() => {}), 5000);
 
-/* Input: key changes are batched and sent in order, one request at a time */
+/* Input: key changes go out in order, over the picture's socket when it is open */
 const held = new Set(); let queue = [], sending = false;
 function key(code, down) {
   if (!seat || !allowed.has(code) || down === held.has(code)) return;
@@ -232,11 +262,12 @@ async function flush() {
   if (sending) return; sending = true;
   while (queue.length) {
     const events = queue.splice(0, 64), started = performance.now();
+    if (tell({e: events})) continue;
     try { const res = await post('/input', {seat, events}); if (res.status === 410) lost(); ping = Math.round(performance.now() - started); } catch {}
   }
   sending = false;
 }
-function lost() { seat = 0; held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
+function lost() { seat = 0; ws?.close(); held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
 const releaseAll = () => [...held].forEach(code => key(code, false));
 addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
