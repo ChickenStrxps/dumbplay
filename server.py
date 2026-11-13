@@ -7,7 +7,9 @@ import hashlib
 import io
 import json
 import math
+import os
 import queue
+import re
 import secrets
 import struct
 import subprocess
@@ -17,6 +19,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from streaming import Encoder, Flow
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / 'web'
@@ -54,11 +57,26 @@ def load_game(name):
     return game
 
 
+def room_token(path=None):
+    """Optionally preserve an invitation across an intentional host restart."""
+    if path is None: return secrets.token_urlsafe(24)
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with target.open('x', encoding='ascii') as file:
+            file.write(secrets.token_urlsafe(24))
+    except FileExistsError: pass
+    token = target.read_text(encoding='ascii').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token): raise ValueError('Invalid token file: expected a URL-safe invitation token')
+    return token
+
+
 class Seat:
     def __init__(self, index, title=None, exe=None):
         self.index, self.title, self.exe = index, title, exe
         self.hwnd = self.proc = None
         self.frame, self.seq = b'', 0
+        self.picture = None
         self.cond = threading.Condition()
         self.owner, self.seen = None, 0.0
         self.held = set()
@@ -69,9 +87,9 @@ class Seat:
         self.lock = threading.Lock()
         self.keys = threading.Lock()  # keeps key messages in order across threads
 
-    def publish(self, frame):
+    def publish(self, frame, picture=None):
         with self.cond:
-            self.frame = frame; self.seq += 1; self.cond.notify_all()
+            self.frame = frame; self.picture = picture; self.seq += 1; self.cond.notify_all()
 
     def wait_frame(self, after, timeout):
         with self.cond:
@@ -88,6 +106,7 @@ class Room:
         self.job = self.front = None
         self.gain = 1
         self.quieted = set()  # process IDs confirmed quiet on the host's speakers
+        self.realtime = None
 
     def sweep(self, now=None):
         """Free seats whose player has gone quiet, letting go of any keys they held."""
@@ -113,6 +132,7 @@ class Room:
 
     def _release(self, seat):
         seat.owner = None
+        if self.realtime: self.realtime.drop(seat)
         with seat.lock:
             seat.pending.extend((code, False) for code in sorted(seat.held)); seat.held.clear()
 
@@ -237,6 +257,7 @@ def run_seat(room, seat):
     import win32gui
     ctypes.windll.user32.SetProcessDPIAware()
     last = None
+    encoder = Encoder()
     while not room.stop.is_set():
         started = time.monotonic()
         try:
@@ -260,7 +281,8 @@ def run_seat(room, seat):
                     last = mark
                     image.thumbnail((1280, 720))
                     data = io.BytesIO(); image.save(data, 'JPEG', quality=88)
-                    seat.publish(data.getvalue())
+                    jpeg = data.getvalue()
+                    seat.publish(jpeg, encoder.encode(jpeg, seat.seq + 1))
         except Exception as exc:
             print(f'Seat {seat.index + 1}:', exc, flush=True); room.stop.wait(.5)
         time.sleep(max(.001, 1 / MAX_FPS - (time.monotonic() - started)))
@@ -355,11 +377,11 @@ def make_handler(room):
             if path != base and not path.startswith(base + '/'): return None, {}
             return path[len(base):], {k: v[0] for k, v in parse_qs(parts.query).items()}
 
-        def body(self):
+        def body(self, limit=4096):
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json': self.reply(415); return None
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= 4096: raise ValueError()
+                if not 0 < size <= limit: raise ValueError()
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict) or not isinstance(data.get('client'), str) or not 8 <= len(data['client']) <= 64: raise ValueError()
                 return data
@@ -398,7 +420,27 @@ def make_handler(room):
                 try: self.connection.shutdown(2)
                 except OSError: pass
 
-        def websocket(self, seat, client):
+        def ws_push_v2(self, seat, client, state):
+            last_status = 0
+            try:
+                while not room.stop.is_set() and not state['closed']:
+                    if seat.owner != client: self.ws_send(8, struct.pack('>H', 4010)); break
+                    with state['cond']:
+                        picture = seat.picture
+                        data = state['flow'].prepare(picture) if state['flow'].ready(picture) else None
+                    if data: self.ws_send(2, data)
+                    now = time.monotonic()
+                    if now - last_status > .5:
+                        self.ws_send(1, json.dumps({'state': {'seq': seat.seq, 'ready': bool(picture)}}).encode())
+                        last_status = now
+                    with state['cond']: state['cond'].wait(.004)
+            except OSError: pass
+            finally:
+                state['closed'] = True
+                try: self.connection.shutdown(2)
+                except OSError: pass
+
+        def websocket(self, seat, client, version=1):
             """One connection per player: frames go out, keys and frame receipts come in."""
             key = self.headers.get('Sec-WebSocket-Key', '')
             if self.headers.get('Upgrade', '').lower() != 'websocket' or not key: self.reply(400); return
@@ -408,7 +450,8 @@ def make_handler(room):
             self.connection.settimeout(SEAT_TIMEOUT)
             self.ws_lock = threading.Lock()
             state = {'sent': 0, 'acked': 0, 'closed': False, 'cond': threading.Condition(), 'times': [], 'trip': math.inf}
-            threading.Thread(target=self.ws_push, args=(seat, client, state), daemon=True).start()
+            if version == 2: state['flow'] = Flow()
+            threading.Thread(target=self.ws_push_v2 if version == 2 else self.ws_push, args=(seat, client, state), daemon=True).start()
             try:
                 while not state['closed']:
                     first, second = self.rfile.read(2)
@@ -423,10 +466,16 @@ def make_handler(room):
                     if opcode == 9: self.ws_send(10, data)
                     if opcode != 1: continue
                     message = json.loads(data)
+                    if not isinstance(message, dict): break
                     if 'a' in message:
                         with state['cond']:
-                            if state['times']: state['acked'] += 1; state['trip'] = min(state['trip'], time.monotonic() - state['times'].pop(0))
+                            if version == 2: state['flow'].receipt(message['a'])
+                            elif state['times']: state['acked'] += 1; state['trip'] = min(state['trip'], time.monotonic() - state['times'].pop(0))
                             state['cond'].notify_all()
+                    if version == 2 and message.get('resync'):
+                        with state['cond']:
+                            if message.get('tiles') is False: state['flow'].tiles = False
+                            state['flow'].reset(); state['cond'].notify_all()
                     if 'e' in message: room.press(seat, self.events(message['e']))
                     if 'p' in message: self.ws_send(1, json.dumps({'p': float(message['p'])}).encode())
             except (OSError, ValueError, TypeError, OverflowError): pass
@@ -443,7 +492,7 @@ def make_handler(room):
                 except ValueError: seat = None
                 if not seat: self.reply(410); return
                 seat.seen = time.monotonic()
-                self.websocket(seat, query.get('client')); return
+                self.websocket(seat, query.get('client'), 2 if query.get('v') == '2' else 1); return
             if path == '/frame':
                 try: seat = room.owned(int(query.get('seat', '')) - 1, query.get('client'))
                 except ValueError: seat = None
@@ -461,12 +510,22 @@ def make_handler(room):
                 if not seat or not seat.sound: self.reply(404); return
                 listener = queue.Queue(maxsize=40)
                 with seat.lock: seat.listeners.add(listener)
+                opus = query.get('codec') == 'opus'
+                if opus:
+                    from realtime import OpusEncoder
+                    encoder = OpusEncoder()
                 self.close_connection = True
-                self.send_response(200); self.send_header('Content-Type', 'application/octet-stream'); self.send_header('X-Audio', f'{seat.sound};{room.gain}')
+                self.send_response(200); self.send_header('Content-Type', 'application/octet-stream'); self.send_header('X-Audio', 'opus;1' if opus else f'{seat.sound};{room.gain}')
                 self.send_header('Cache-Control', 'no-store'); self.send_header('Connection', 'close'); self.end_headers()
                 try:
                     while not room.stop.is_set() and seat.sound and seat.owner == query.get('client'):
-                        try: self.wfile.write(listener.get(timeout=2)); self.wfile.flush()
+                        try:
+                            data = listener.get(timeout=2)
+                            if opus:
+                                for timestamp, encoded in encoder.encode(data, seat.sound, room.gain):
+                                    self.wfile.write(struct.pack('>IQ', len(encoded), timestamp) + encoded)
+                            else: self.wfile.write(data)
+                            self.wfile.flush()
                         except queue.Empty: pass  # the game is silent right now
                 except OSError: pass
                 finally:
@@ -480,14 +539,25 @@ def make_handler(room):
 
         def do_POST(self):
             path, _ = self.route()
-            if path not in ('/join', '/leave', '/input'): self.reply(404); return
-            data = self.body()
+            if path not in ('/join', '/leave', '/input', '/offer'): self.reply(404); return
+            data = self.body(65536 if path == '/offer' else 4096)
             if data is None: return
-            if path == '/join':
+            if path == '/offer':
+                try: seat = room.owned(int(data.get('seat')) - 1, data['client'])
+                except (ValueError, TypeError, OverflowError): self.reply(400); return
+                if not seat: self.reply(410); return
+                if not room.realtime: self.reply(503); return
+                if not isinstance(data.get('sdp'), str) or len(data['sdp']) > 60000 or data.get('type') != 'offer': self.reply(400); return
+                seat.seen = time.monotonic()
+                try: answer = room.realtime.offer(seat, data['client'], data['sdp'])
+                except (ValueError, TimeoutError): self.reply(503); return
+                self.reply(200, answer)
+            elif path == '/join':
                 want = data.get('want')
                 seat = room.join(data['client'], want if isinstance(want, int) else None)
                 if not seat: self.reply(409, {'seats': room.summary()}); return
-                self.reply(200, {'seat': seat.index + 1, 'game': room.game, 'seats': room.summary(), 'keys': sorted(VK), 'audio': room.audio})
+                self.reply(200, {'seat': seat.index + 1, 'game': room.game, 'seats': room.summary(), 'keys': sorted(VK), 'audio': room.audio,
+                                 'stream': {'version': 2, 'rtc': bool(room.realtime), 'ice': room.realtime.ice_servers if room.realtime else []}})
             elif path == '/leave':
                 room.leave(data['client']); self.reply(204)
             else:
@@ -514,6 +584,8 @@ def main():
     parser.add_argument('--audio-helper', help='Path to a compatible process-loopback capture executable')
     parser.add_argument('--pid', type=int, help='Process ID for audio when sharing with --title')
     parser.add_argument('--port', type=int, default=18765)
+    parser.add_argument('--no-webrtc', action='store_true', help='Use adaptive WebSocket pictures instead of direct WebRTC')
+    parser.add_argument('--token-file', help='Private local file for keeping the same invitation URL across restarts')
     args = parser.parse_args()
     if bool(args.title) == bool(args.exe): parser.error('Use either --title or --exe')
     if not 1 <= args.seats <= 8 or (args.title and args.seats != 1): parser.error('--seats must be 1-8, and needs --exe')
@@ -521,7 +593,16 @@ def main():
     if args.exe and args.pid: parser.error('--pid only applies to --title')
     game = load_game(args.game) if args.game else None
     seats = [Seat(0, title=args.title)] if args.title else [Seat(i, exe=str(Path(args.exe).resolve())) for i in range(args.seats)]
-    room = Room(secrets.token_urlsafe(24), seats, game, park=not args.visible, audio=bool(args.audio_helper))
+    try: token = room_token(args.token_file)
+    except (OSError, ValueError) as exc: parser.error(str(exc))
+    room = Room(token, seats, game, park=not args.visible, audio=bool(args.audio_helper))
+    if not args.no_webrtc:
+        try:
+            from realtime import Engine
+            ice = json.loads(os.environ.get('DUMBPLAY_ICE_SERVERS', '[{"urls":"stun:stun.l.google.com:19302"}]'))
+            room.realtime = Engine(room, ice)
+        except ImportError:
+            print('WebRTC unavailable: install requirements.txt. Using adaptive WebSocket.', flush=True)
     room.job = make_job()
     if args.exe:
         import win32gui
@@ -539,6 +620,7 @@ def main():
     except KeyboardInterrupt: pass
     finally:
         room.stop.set(); server.server_close()
+        if room.realtime: room.realtime.close()
         if quiet: room.restored.wait(2)
         for seat in seats:
             if seat.proc: seat.proc.terminate()

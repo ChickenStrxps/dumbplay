@@ -18,12 +18,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Run checks
+        run: python -m pip install -r requirements.txt
+      - name: Test
         run: bash tools/ci_checks.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: source
           path: |
             server.py
+            streaming.py
+            realtime.py
             web/
   anonymous:
     runs-on: ubuntu-latest

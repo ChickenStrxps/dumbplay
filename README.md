@@ -7,7 +7,7 @@ Give friends one link and let each of them play a game running on your Windows P
 
 ## Start
 
-Install Python on Windows, then run `python -m pip install -r requirements.txt`.
+Install Python 3.12 or newer on Windows, then run `python -m pip install -r requirements.txt`.
 
 **A room where everyone gets their own copy of a game:**
 
@@ -25,7 +25,7 @@ python server.py --title "Exact window title"
 
 Open the printed local link. To share it across the internet, supply your own authenticated HTTPS tunnel and append the printed token path to that tunnel's URL. Everyone uses the same link; each browser is given the next free seat and keeps it if the page reloads. Stop the room with Ctrl+C, which also closes the games it started.
 
-Anyone with the link can watch a seat and send it controls. Share it only with trusted people. DumbPlay binds to localhost and does not create a tunnel or account for you. The link changes on restart.
+Anyone with the link can watch a seat and send it controls. Share it only with trusted people. DumbPlay binds to localhost and does not create a tunnel or account for you. The link changes on restart unless `--token-file` is supplied. Keep that file private, outside the repository; remove it while the host is stopped to rotate the invitation.
 
 ### Options
 
@@ -37,6 +37,8 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 | `--audio-helper PATH` | Stream each seat's game sound to its player (see Sound). |
 | `--visible` | Leave launched windows on the desktop. |
 | `--host-sound` | Let launched games play on your own speakers too. |
+| `--no-webrtc` | Use the adaptive WebSocket relay instead of trying a direct connection. |
+| `--token-file PATH` | Create or reuse a private invitation file so the URL survives restarts. |
 
 ### Sonic.exe: The Disaster 2D Remake
 
@@ -60,11 +62,21 @@ A game profile names the game's actions and maps them to keys and controller but
 
 ## Sound
 
-Launched games are turned down to near silence on your speakers so they do not interrupt you. To let players hear their own game, pass `--audio-helper PATH` with a process-loopback helper that you build separately. DumbPlay runs it as `PATH PROCESS_ID includetree PIPE` and expects a 44.1 kHz stereo WAV stream on that named pipe, as 32-bit float or 16-bit PCM. Use 32-bit float: the players' browsers turn the quiet signal back up, which only stays clean in float. With `--title`, also pass `--pid PROCESS_ID`. The helper is not bundled.
+Launched games are turned down to near silence on your speakers so they do not interrupt you. To let players hear their own game, pass `--audio-helper PATH` with a process-loopback helper that you build separately. DumbPlay runs it as `PATH PROCESS_ID includetree PIPE` and expects a 44.1 kHz stereo WAV stream on that named pipe, as 32-bit float or 16-bit PCM. Use 32-bit float so the near-silent host signal stays clean. The server restores the player's volume before encoding Opus at 96 kbps. With `--title`, also pass `--pid PROCESS_ID`. The helper is not bundled.
+
+### Connections and slower internet
+
+The page first tries WebRTC, with separate channels for controls and pictures and an Opus audio track. If direct connectivity fails, it switches to WebSocket automatically. The status shows **Direct** or **Relay**. The page/signalling URL still needs an HTTPS tunnel; WebRTC media takes a separate network route and is not carried through the tunnel. No webcam or microphone permission is requested.
+
+Every player's picture stream is paced separately, starting with a 2 Mbps budget and adapting up to 6 Mbps. When round trips grow, the host reduces the send rate and selects newer pictures instead of building an old-frame queue. This can reduce frame rate on a weak connection; it does not change the JPEG quality setting or resolution. It cannot guarantee spare bandwidth for other applications or remove network latency.
+
+Small changes are sent as lossless regions of the same quality-88 JPEG pixels. Updates include all regions changed since the last painted receipt, so missing intermediate updates cannot leave stale tiles behind. The browser commits complete updates atomically. Missing chunks, invalid regions and stalled decodes request a full picture; regular full pictures and a receipt timeout provide additional recovery. Full JPEGs are used whenever patches would be larger.
+
+For networks that require TURN, set `DUMBPLAY_ICE_SERVERS` to a JSON array of browser-compatible ICE server objects before starting the host. The default uses Google's public STUN server and no paid relay. Without a reachable direct path or configured TURN server, WebSocket remains available. Credentials in this setting are sent only to players holding the room link; use scoped, short-lived TURN credentials.
 
 ## Limitations
 
-DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Picture is sent as JPEG frames at up to 60 per second over a WebSocket, with keys sent back the same way. That suits casual and retro games more than fast competitive ones, and a slow connection still means delay. Console browsers have not been tested, and TV casting is not included.
+DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Capture runs at up to 60 frames per second; the delivered rate depends on capture cost, changes on screen and the player's connection. WebRTC carries cumulative image updates rather than H.264 video, preserving the existing image quality. WebSocket audio uses WebCodecs Opus where supported; older browsers fall back to the original higher-bandwidth PCM audio. Console browsers have not been tested, and TV casting is not included.
 
 ![DumbPlay control flow](docs/assets/flow.gif)
 [Still image](docs/assets/flow.png)

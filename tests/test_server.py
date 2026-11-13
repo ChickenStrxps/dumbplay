@@ -5,6 +5,8 @@ import os
 import socket
 import struct
 import threading
+import tempfile
+from pathlib import Path
 import unittest
 from http.server import ThreadingHTTPServer
 import server
@@ -132,6 +134,15 @@ class RoomTest(unittest.TestCase):
     def test_bundled_profiles_load(self):
         game = server.load_game("disaster")
         self.assertTrue(all(action["key"] in server.VK for action in game["actions"]))
+
+    def test_optional_token_file_preserves_only_a_valid_invitation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'runtime' / 'invitation'
+            first = server.room_token(path)
+            self.assertGreaterEqual(len(first), 32)
+            self.assertEqual(server.room_token(path), first)
+            path.write_text('bad/invitation')
+            with self.assertRaises(ValueError): server.room_token(path)
 
 
 if __name__ == "__main__": unittest.main()

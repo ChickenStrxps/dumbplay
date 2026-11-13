@@ -152,6 +152,7 @@ footer{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;border
 <script>
 const $ = id => document.getElementById(id);
 const base = location.pathname.replace(/\/$/, '');
+const streamReady = new Promise(resolve => { const script = document.createElement('script'); script.src = base + '/stream.js'; script.onload = script.onerror = resolve; document.head.append(script); });
 const PAD_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu'];
 const KEY_NAMES = {ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'Esc', Space: 'Space', Enter: 'Enter', Backspace: 'Backspace', ShiftLeft: 'Shift', ControlLeft: 'Ctrl'};
 const keyName = code => KEY_NAMES[code] || code.replace(/^(Key|Digit)/, '');
@@ -159,6 +160,7 @@ let client; try { client = localStorage.getItem('dumbplay-client'); } catch {}
 if (!client) { client = crypto.getRandomValues(new Uint32Array(4)).join('-'); try { localStorage.setItem('dumbplay-client', client); } catch {} }
 let wanted = 0; try { wanted = +sessionStorage.getItem('dumbplay-seat') || 0; } catch {}
 let seat = 0, game = null, audio = false, allowed = new Set(), seq = 0, joining = false;
+let capabilities = null, activeStream = null;
 const post = (path, data, keepalive) => fetch(base + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({client, ...data}), cache: 'no-store', keepalive});
 
 /* Status and overlay */
@@ -181,7 +183,7 @@ async function join() {
       const res = await post('/join', wanted ? {want: wanted} : {});
       const data = await res.json();
       drawSeats(data.seats);
-      if (res.ok) { seat = wanted = data.seat; try { sessionStorage.setItem('dumbplay-seat', seat); } catch {} game = data.game; audio = data.audio; allowed = new Set(data.keys); seq = 0; drawSeats(data.seats); describe(); break; }
+      if (res.ok) { seat = wanted = data.seat; try { sessionStorage.setItem('dumbplay-seat', seat); } catch {} game = data.game; audio = data.audio; capabilities = data.stream; allowed = new Set(data.keys); seq = 0; drawSeats(data.seats); describe(); break; }
       seat = 0; setStatus('wait', 'Room full'); $('title').textContent = 'Every seat is taken';
       overlay('Every seat is taken', 'You will get the next free seat automatically. Keep this page open.');
     } catch { setStatus('down', 'Offline'); overlay('Cannot reach the room', 'The host may have stopped it. Trying again…'); }
@@ -210,7 +212,7 @@ async function paint(blob) {
   ctx.drawImage(image, 0, 0); image.close?.(); shown++; overlay(); setStatus('live', 'Live');
 }
 const starting = () => { setStatus('wait', 'Starting'); overlay('Starting your game', 'The host PC is opening your copy. It appears here on its own.'); };
-function tell(message) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
+function tell(message) { if (activeStream) return activeStream.send(message); if (ws?.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
 function stream() {
   return new Promise(done => {
     const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}/ws?seat=${seat}&client=${client}`);
@@ -231,6 +233,19 @@ setInterval(() => tell({p: performance.now()}), 1000);
 async function watch() {
   for (;;) {
     if (!seat) { await join(); continue; }
+    if (capabilities?.version === 2) await streamReady;
+    if (capabilities?.version === 2 && window.DumbStream && window.WebSocket && wsFails < 3) {
+      let opened = false;
+      const mine = activeStream = new DumbStream.Session({base, seat, client, canvas: $('screen'), ice: capabilities.ice, rtc: capabilities.rtc,
+        onPaint: () => { opened = true; wsFails = 0; shown++; overlay(); setStatus('live', 'Live'); }, onPing: value => { ping = value; },
+        onState: () => starting(), onLost: () => lost(), onOpen: () => flush(),
+        onAudioError: () => { $('hint').textContent = 'Sound is not ready yet. Turn sound off and on to retry.'; }});
+      try { await mine.start(); } catch {} finally { mine.close(); if (activeStream === mine) activeStream = null; }
+      if (!opened) wsFails++;
+      $('sound').textContent = 'Sound on';
+      if (seat) { setStatus('down', 'Reconnecting'); overlay('Connection lost', 'Trying again.'); await new Promise(r => setTimeout(r, 500)); }
+      continue;
+    }
     if (window.WebSocket && wsFails < 3) {
       await stream();
       if (seat) { setStatus('down', 'Reconnecting'); if (wsFails) overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await new Promise(r => setTimeout(r, 500)); }
@@ -248,7 +263,7 @@ async function watch() {
   }
 }
 setInterval(() => { const now = performance.now(); const fps = Math.round(shown * 1000 / (now - fpsAt)); shown = 0; fpsAt = now;
-  $('stats').innerHTML = $('status').dataset.state === 'live' ? `· <b>${fps}</b> fps${ping === null ? '' : ` · <b>${ping}</b> ms`}` : ''; }, 1000);
+  $('stats').innerHTML = $('status').dataset.state === 'live' ? `· <b>${fps}</b> fps${ping === null ? '' : ` · <b>${ping}</b> ms`}${activeStream?.path ? ` · ${activeStream.path}` : ''}` : ''; }, 1000);
 setInterval(() => fetch(base + '/seats', {cache: 'no-store'}).then(r => r.json()).then(drawSeats).catch(() => {}), 5000);
 
 /* Input: key changes go out in order, over the picture's socket when it is open */
@@ -267,11 +282,11 @@ async function flush() {
   }
   sending = false;
 }
-function lost() { seat = 0; ws?.close(); held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
+function lost() { seat = 0; ws?.close(); activeStream?.close(); held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
 const releaseAll = () => [...held].forEach(code => key(code, false));
 addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
-addEventListener('pagehide', () => { if (seat) post('/leave', {}, true).catch(() => {}); });
+addEventListener('pagehide', () => { activeStream?.close(); if (seat) post('/leave', {}, true).catch(() => {}); });
 addEventListener('keydown', e => {
   if ((e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
   e.preventDefault(); document.activeElement?.blur?.(); if (!e.repeat) key(e.code, true);
@@ -340,6 +355,11 @@ document.addEventListener('fullscreenchange', () => { $('fullscreen').textConten
    its copy almost silently, so the gain it reports brings yours back to normal. */
 let sound = null;
 $('sound').addEventListener('click', async function () {
+  if (activeStream) {
+    const on = !activeStream.soundOn; this.textContent = on ? 'Mute' : 'Sound on';
+    try { await activeStream.setSound(on); } catch { this.textContent = 'Sound on'; $('hint').textContent = 'Sound is not ready yet. Try again.'; }
+    return;
+  }
   if (sound) { sound.on = false; sound.reader?.cancel().catch(() => {}); sound.context.close().catch(() => {}); sound = null; this.textContent = 'Sound on'; return; }
   const mine = sound = {on: true, context: new (window.AudioContext || window.webkitAudioContext)()}; this.textContent = 'Mute';
   try {
