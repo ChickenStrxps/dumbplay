@@ -157,6 +157,7 @@ const KEY_NAMES = {ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDow
 const keyName = code => KEY_NAMES[code] || code.replace(/^(Key|Digit)/, '');
 let client; try { client = localStorage.getItem('dumbplay-client'); } catch {}
 if (!client) { client = crypto.getRandomValues(new Uint32Array(4)).join('-'); try { localStorage.setItem('dumbplay-client', client); } catch {} }
+let wanted = 0; try { wanted = +sessionStorage.getItem('dumbplay-seat') || 0; } catch {}
 let seat = 0, game = null, audio = false, allowed = new Set(), seq = 0, joining = false;
 const post = (path, data, keepalive) => fetch(base + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({client, ...data}), cache: 'no-store', keepalive});
 
@@ -177,10 +178,10 @@ async function join() {
   if (joining) return; joining = true;
   for (;;) {
     try {
-      const res = await post('/join', {});
+      const res = await post('/join', wanted ? {want: wanted} : {});
       const data = await res.json();
       drawSeats(data.seats);
-      if (res.ok) { seat = data.seat; game = data.game; audio = data.audio; allowed = new Set(data.keys); seq = 0; drawSeats(data.seats); describe(); break; }
+      if (res.ok) { seat = wanted = data.seat; try { sessionStorage.setItem('dumbplay-seat', seat); } catch {} game = data.game; audio = data.audio; allowed = new Set(data.keys); seq = 0; drawSeats(data.seats); describe(); break; }
       seat = 0; setStatus('wait', 'Room full'); $('title').textContent = 'Every seat is taken';
       overlay('Every seat is taken', 'You will get the next free seat automatically. Keep this page open.');
     } catch { setStatus('down', 'Offline'); overlay('Cannot reach the room', 'The host may have stopped it. Trying again…'); }
@@ -205,7 +206,7 @@ async function watch() {
     if (!seat) { await join(); continue; }
     try {
       const res = await fetch(`${base}/frame?seat=${seat}&client=${client}&after=${seq}`, {cache: 'no-store'});
-      if (res.status === 410) { seat = 0; continue; }
+      if (res.status === 410) { lost(); continue; }
       if (res.status === 200) {
         seq = +res.headers.get('X-Seq');
         const image = await createImageBitmap(await res.blob());
@@ -231,16 +232,17 @@ async function flush() {
   if (sending) return; sending = true;
   while (queue.length) {
     const events = queue.splice(0, 64), started = performance.now();
-    try { const res = await post('/input', {seat, events}); if (res.status === 410) seat = 0; ping = Math.round(performance.now() - started); } catch {}
+    try { const res = await post('/input', {seat, events}); if (res.status === 410) lost(); ping = Math.round(performance.now() - started); } catch {}
   }
   sending = false;
 }
+function lost() { seat = 0; held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
 const releaseAll = () => [...held].forEach(code => key(code, false));
 addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 addEventListener('pagehide', () => { if (seat) post('/leave', {}, true).catch(() => {}); });
 addEventListener('keydown', e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
+  if ((e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
   e.preventDefault(); document.activeElement?.blur?.(); if (!e.repeat) key(e.code, true);
 });
 addEventListener('keyup', e => { if (held.has(e.code)) { e.preventDefault(); key(e.code, false); } });

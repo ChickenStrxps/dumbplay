@@ -56,7 +56,7 @@ The page has a Controls menu with three choices, and shows what every button doe
 - **Controller**: any gamepad the browser supports; it connects when a button is pressed.
 - **Touch buttons**: an arrow pad and action buttons under the picture, for phones and tablets.
 
-A game profile names the game's actions and maps them to keys and controller buttons. See [`games/disaster.json`](games/disaster.json) for the format. Without a profile, players get arrows, Enter and Escape plus the whole keyboard.
+A game profile names the game's actions and maps them to keys and controller buttons. See [`games/disaster.json`](games/disaster.json) for the format. Without a profile, players get arrows, Enter and Escape, plus letters, numbers and common keys.
 
 ## Sound
 

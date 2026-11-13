@@ -60,6 +60,7 @@ class Seat:
         self.pending = []
         self.listeners = set()
         self.sound = None  # 'f32' or 's16' once the audio helper is connected
+        self.started = 0.0
         self.lock = threading.Lock()
 
     def publish(self, frame):
@@ -80,14 +81,22 @@ class Room:
         self.restored = threading.Event()
         self.job = self.front = None
         self.gain = 1
+        self.quieted = set()  # process IDs confirmed quiet on the host's speakers
 
-    def join(self, client, now=None):
-        """Give this browser its seat back, or the first free one. None when full."""
+    def sweep(self, now=None):
+        """Free seats whose player has gone quiet, letting go of any keys they held."""
         now = time.monotonic() if now is None else now
         with self.lock:
             for seat in self.seats:
                 if seat.owner and now - seat.seen > SEAT_TIMEOUT: self._release(seat)
-            seat = next((s for s in self.seats if s.owner == client), None) or next((s for s in self.seats if not s.owner), None)
+
+    def join(self, client, want=None, now=None):
+        """Give this browser its seat back, else the one it asks for, else the first free one. None when full."""
+        now = time.monotonic() if now is None else now
+        self.sweep(now)
+        with self.lock:
+            free = [s for s in self.seats if not s.owner]
+            seat = next((s for s in self.seats if s.owner == client), None) or next((s for s in free if s.index + 1 == want), None) or next(iter(free), None)
             if seat: seat.owner, seat.seen = client, now
             return seat
 
@@ -223,8 +232,11 @@ def run_seat(room, seat):
     while not room.stop.is_set():
         started = time.monotonic()
         try:
+            room.sweep()
             if seat.exe and (seat.proc is None or seat.proc.poll() is not None):
-                seat.hwnd = None; launch(room, seat)
+                seat.hwnd = None
+                if started - seat.started < 5: room.stop.wait(.5); continue  # do not spin if the game keeps exiting
+                seat.started = started; launch(room, seat)
             if not seat.hwnd or not win32gui.IsWindow(seat.hwnd):
                 seat.hwnd = find_window(seat) or None
             if not seat.hwnd:
@@ -247,40 +259,43 @@ def run_seat(room, seat):
     if seat.proc: seat.proc.terminate()
 
 
-def run_audio(room, seat, helper, pid):
-    """Relay one seat's game sound from a process-loopback helper to its listeners."""
+def run_audio(room, seat, helper, fixed_pid):
+    """Relay one seat's game sound from a process-loopback helper to its listeners,
+    starting again whenever the game does."""
     import win32file, win32job, win32pipe
-    while not pid and not room.stop.is_set():
-        if seat.proc and seat.hwnd: pid = seat.proc.pid
-        else: room.stop.wait(.5)
-    if room.stop.is_set(): return
-    name = '\\\\.\\pipe\\dumbplay_' + secrets.token_hex(12)
-    pipe = win32pipe.CreateNamedPipe(name, win32pipe.PIPE_ACCESS_INBOUND, win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT, 1, 65536, 65536, 0, None)
-    proc = subprocess.Popen([helper, str(pid), 'includetree', name], creationflags=subprocess.CREATE_NO_WINDOW)
-    if room.job: win32job.AssignProcessToJobObject(room.job, int(proc._handle))
-    try:
-        win32pipe.ConnectNamedPipe(pipe, None)
-        header = win32file.ReadFile(pipe, 46)[1]
-        if header[:4] != b'RIFF': raise ValueError('Invalid audio header')
-        seat.sound = 'f32' if header[20:22] == b'\x03\x00' and header[34:36] == b'\x20\x00' else 's16'
-        while not room.stop.is_set():
-            data = win32file.ReadFile(pipe, 8192)[1]
-            if not data: break
-            with seat.lock: listeners = list(seat.listeners)
-            for listener in listeners:
-                try: listener.put_nowait(data)
-                except queue.Full:
-                    try: listener.get_nowait(); listener.put_nowait(data)
-                    except queue.Empty: pass
-    except Exception as exc: print(f'Seat {seat.index + 1} audio:', exc, flush=True)
-    finally:
-        seat.sound = None; proc.terminate(); win32file.CloseHandle(pipe)
+    while not room.stop.is_set():
+        pid = fixed_pid or (seat.proc.pid if seat.proc and seat.hwnd and seat.proc.poll() is None else None)
+        # Wait for the host copy to be turned down first, so a player never gets a boosted full-volume burst.
+        if not pid or (room.gain != 1 and pid not in room.quieted): room.stop.wait(.5); continue
+        name = '\\\\.\\pipe\\dumbplay_' + secrets.token_hex(12)
+        pipe = win32pipe.CreateNamedPipe(name, win32pipe.PIPE_ACCESS_INBOUND, win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT, 1, 65536, 65536, 0, None)
+        proc = subprocess.Popen([helper, str(pid), 'includetree', name], creationflags=subprocess.CREATE_NO_WINDOW)
+        if room.job: win32job.AssignProcessToJobObject(room.job, int(proc._handle))
+        try:
+            win32pipe.ConnectNamedPipe(pipe, None)
+            header = win32file.ReadFile(pipe, 46)[1]
+            if header[:4] != b'RIFF': raise ValueError('Invalid audio header')
+            seat.sound = 'f32' if header[20:22] == b'\x03\x00' and header[34:36] == b'\x20\x00' else 's16'
+            while not room.stop.is_set():
+                data = win32file.ReadFile(pipe, 8192)[1]
+                if not data: break
+                with seat.lock: listeners = list(seat.listeners)
+                for listener in listeners:
+                    try: listener.put_nowait(data)
+                    except queue.Full:
+                        try: listener.get_nowait(); listener.put_nowait(data)
+                        except queue.Empty: pass
+        except Exception as exc:
+            if seat.sound is None: print(f'Seat {seat.index + 1} audio:', exc, flush=True)
+        finally:
+            seat.sound = None; proc.terminate(); win32file.CloseHandle(pipe)
+        room.stop.wait(2)
 
 
 def host_sessions(room):
     from pycaw.pycaw import AudioUtilities
     pids = {seat.proc.pid for seat in room.seats if seat.proc}
-    return [session.SimpleAudioVolume for session in AudioUtilities.GetAllSessions() if session.ProcessId in pids]
+    return [(session.ProcessId, session.SimpleAudioVolume) for session in AudioUtilities.GetAllSessions() if session.ProcessId in pids]
 
 
 def quiet_host(room):
@@ -296,12 +311,13 @@ def quiet_host(room):
     room.gain = round(1 / HOST_LEVEL)
     while not room.stop.is_set():
         try:
-            for volume in host_sessions(room):
+            for pid, volume in host_sessions(room):
                 if volume.GetMasterVolume() > HOST_LEVEL * 2: volume.SetMasterVolume(HOST_LEVEL, None)
+                room.quieted.add(pid)
         except Exception as exc: print('Host sound:', exc, flush=True)
         room.stop.wait(.15)
     try:  # Windows remembers per-game volume, so put it back for the next normal launch.
-        for volume in host_sessions(room): volume.SetMasterVolume(1.0, None)
+        for _, volume in host_sessions(room): volume.SetMasterVolume(1.0, None)
     except Exception: pass
     room.restored.set()
 
@@ -320,6 +336,7 @@ def make_handler(room):
             self.send_response(status)
             if body: self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store')
+            if status >= 400: self.close_connection = True; self.send_header('Connection', 'close')  # the request body may be unread
             for name, value in extra: self.send_header(name, value)
             self.end_headers(); self.wfile.write(body)
 
@@ -364,8 +381,10 @@ def make_handler(room):
                 self.send_response(200); self.send_header('Content-Type', 'application/octet-stream'); self.send_header('X-Audio', f'{seat.sound};{room.gain}')
                 self.send_header('Cache-Control', 'no-store'); self.send_header('Connection', 'close'); self.end_headers()
                 try:
-                    while not room.stop.is_set() and seat.owner == query.get('client'): self.wfile.write(listener.get(timeout=10)); self.wfile.flush()
-                except (OSError, queue.Empty): pass
+                    while not room.stop.is_set() and seat.sound and seat.owner == query.get('client'):
+                        try: self.wfile.write(listener.get(timeout=2)); self.wfile.flush()
+                        except queue.Empty: pass  # the game is silent right now
+                except OSError: pass
                 finally:
                     with seat.lock: seat.listeners.discard(listener)
                 return
@@ -381,7 +400,8 @@ def make_handler(room):
             data = self.body()
             if data is None: return
             if path == '/join':
-                seat = room.join(data['client'])
+                want = data.get('want')
+                seat = room.join(data['client'], want if isinstance(want, int) else None)
                 if not seat: self.reply(409, {'seats': room.summary()}); return
                 self.reply(200, {'seat': seat.index + 1, 'game': room.game, 'seats': room.summary(), 'keys': sorted(VK), 'audio': room.audio})
             elif path == '/leave':
@@ -392,7 +412,7 @@ def make_handler(room):
                     seat = room.owned(int(data.get('seat')) - 1, data['client'])
                     if not isinstance(events, list) or len(events) > 64: raise ValueError()
                     events = [(str(code), bool(down)) for code, down in events]
-                except (ValueError, TypeError): self.reply(400); return
+                except (ValueError, TypeError, OverflowError): self.reply(400); return
                 if not seat: self.reply(410); return
                 room.press(seat, events); self.reply(204)
 

@@ -41,9 +41,27 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/secret/leave", {"client": "browser-one"})[0], 204)
         self.assertEqual(json.loads(self.join("browser-three")[1])["seat"], 1)
 
+    def test_reloading_browser_can_ask_for_its_old_seat(self):
+        self.join("browser-one"); self.join("browser-two")
+        self.request("POST", "/secret/leave", {"client": "browser-one"}); self.request("POST", "/secret/leave", {"client": "browser-two"})
+        self.assertEqual(json.loads(self.request("POST", "/secret/join", {"client": "browser-two", "want": 2})[1])["seat"], 2)
+        self.assertEqual(json.loads(self.request("POST", "/secret/join", {"client": "browser-nine", "want": 2})[1])["seat"], 1)
+
+    def test_rejected_requests_cannot_smuggle_a_second_request(self):
+        inner = json.dumps({"client": "browser-evil"})
+        smuggled = f"POST /secret/join HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {len(inner)}\r\n\r\n{inner}"
+        status, _, headers = self.request("POST", "/nope", None, {})
+        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+        c.request("POST", "/nope", smuggled, {"Content-Type": "text/plain"}); r = c.getresponse(); r.read()
+        self.assertEqual((r.status, r.getheader("Connection")), (404, "close")); c.close()
+        self.assertFalse(any(seat.owner for seat in self.room.seats))
+        self.assertEqual(self.request("POST", "/secret/input", {"client": "browser-one", "seat": float("inf"), "events": []})[0], 400)
+
     def test_idle_seat_is_freed_and_keys_released(self):
         seat = self.room.join("browser-one", now=100)
         self.room.press(seat, [("KeyZ", True)])
+        self.room.sweep(now=100 + server.SEAT_TIMEOUT + 1)
+        self.assertIsNone(seat.owner)
         self.assertIs(self.room.join("browser-two", now=100 + server.SEAT_TIMEOUT + 1), seat)
         self.assertEqual(seat.pending, [("KeyZ", True), ("KeyZ", False)])
         self.assertEqual(seat.held, set())
