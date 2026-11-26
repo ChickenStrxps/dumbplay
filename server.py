@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import zlib
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -55,6 +56,55 @@ def load_game(name):
     for action in game['actions']:
         if action.get('key') not in VK: raise ValueError(f"Unsupported key in profile: {action.get('key')}")
     return game
+
+
+@dataclass(frozen=True)
+class CatalogGame:
+    id: str
+    name: str
+    executable: Path
+    working_directory: Path
+
+    def player_info(self):
+        """Report current availability without exposing local launch details."""
+        try:
+            available = self.executable.is_file() and self.working_directory.is_dir()
+        except OSError:
+            available = False
+        return {'id': self.id, 'name': self.name, 'available': available}
+
+
+def catalog_path(value, field):
+    path = Path(value) if isinstance(value, str) and '\0' not in value else None
+    if path is None or not path.is_absolute():
+        raise ValueError(f'{field} must be an absolute path')
+    return path
+
+
+def load_catalog(path):
+    """Read a host-owned catalog. Checking it never launches a game."""
+    catalog = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    if not isinstance(catalog, dict) or set(catalog) != {'games'} or not isinstance(catalog['games'], list):
+        raise ValueError('Catalog must be a JSON object with a games array')
+    games = {}
+    for index, entry in enumerate(catalog['games'], start=1):
+        label = f'Game {index}'
+        if not isinstance(entry, dict) or set(entry) - {'id', 'name', 'executable', 'working_directory'}:
+            raise ValueError(f'{label} must be an object with id, name, executable and optional working_directory')
+        game_id = entry.get('id')
+        name = entry.get('name')
+        if not isinstance(game_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', game_id):
+            raise ValueError(f'{label} id must start with a lowercase letter or digit and use up to 64 lowercase letters, digits or hyphens')
+        if game_id in games:
+            raise ValueError(f'{label} duplicates id "{game_id}"')
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f'{label} name must be a non-empty string')
+        executable = catalog_path(entry.get('executable'), f'{label} executable')
+        working_directory = executable.parent
+        if 'working_directory' in entry:
+            working_directory = catalog_path(entry['working_directory'], f'{label} working_directory')
+        games[game_id] = CatalogGame(game_id, name.strip(), executable, working_directory)
+    return games
 
 
 def room_token(path=None):
@@ -574,8 +624,10 @@ def make_handler(room):
 
 def main():
     parser = argparse.ArgumentParser(description='Share game windows with friends on localhost')
-    parser.add_argument('--title', help='Exact title of an open window to share as a single seat')
-    parser.add_argument('--exe', help='Game to launch once per seat, in the background')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--title', help='Exact title of an open window to share as a single seat')
+    mode.add_argument('--exe', help='Game to launch once per seat, in the background')
+    mode.add_argument('--check-catalog', metavar='PATH', type=Path, help='Validate a local game catalog and print availability as JSON')
     parser.add_argument('--seats', type=int, default=1, help='How many copies of --exe to run (1-8)')
     parser.add_argument('--game', help='Control profile: a bundled name such as "disaster", or a path to a JSON profile')
     parser.add_argument('--with', dest='companion', help='Extra program to run alongside the room, such as a game server')
@@ -587,6 +639,13 @@ def main():
     parser.add_argument('--no-webrtc', action='store_true', help='Use adaptive WebSocket pictures instead of direct WebRTC')
     parser.add_argument('--token-file', help='Private local file for keeping the same invitation URL across restarts')
     args = parser.parse_args()
+    if args.check_catalog is not None:
+        try:
+            catalog = load_catalog(args.check_catalog)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps({'games': [game.player_info() for game in catalog.values()]}, indent=2))
+        return
     if bool(args.title) == bool(args.exe): parser.error('Use either --title or --exe')
     if not 1 <= args.seats <= 8 or (args.title and args.seats != 1): parser.error('--seats must be 1-8, and needs --exe')
     if args.title and bool(args.audio_helper) != bool(args.pid): parser.error('With --title, --audio-helper and --pid must be used together')

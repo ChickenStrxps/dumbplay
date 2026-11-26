@@ -4,6 +4,8 @@ import json
 import os
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import tempfile
 from pathlib import Path
@@ -12,6 +14,60 @@ from http.server import ThreadingHTTPServer
 import server
 
 JSON = {"Content-Type": "application/json"}
+
+
+class CatalogTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.catalog = self.root / "catalog.json"
+        self.executable = self.root / "Game One.exe"
+        self.executable.touch()
+        self.entry = {"id": "game-one", "name": "Game One", "executable": str(self.executable)}
+
+    def write(self, entries):
+        self.catalog.write_text(json.dumps({"games": entries}), encoding="utf-8")
+
+    def test_catalog_check_only_reports_player_metadata(self):
+        self.write([
+            self.entry,
+            {"id": "missing-exe", "name": "Missing Game", "executable": str(self.root / "not installed.exe")},
+            dict(self.entry, id="missing-dir", working_directory=str(self.root / "missing directory")),
+        ])
+        result = subprocess.run(
+            [sys.executable, str(server.ROOT / "server.py"), "--check-catalog", str(self.catalog)],
+            capture_output=True, text=True, check=True, timeout=10,
+        )
+        self.assertEqual(json.loads(result.stdout), {"games": [
+            {"id": "game-one", "name": "Game One", "available": True},
+            {"id": "missing-exe", "name": "Missing Game", "available": False},
+            {"id": "missing-dir", "name": "Game One", "available": False},
+        ]})
+        self.assertEqual(result.stderr, "")
+
+    def test_catalog_preserves_host_only_working_directory(self):
+        configured = self.root / "working"
+        configured.mkdir()
+        self.write([self.entry, dict(self.entry, id="custom", working_directory=str(configured))])
+        games = server.load_catalog(self.catalog)
+        self.assertEqual(games["game-one"].working_directory, self.root)
+        self.assertEqual(games["custom"].working_directory, configured)
+        self.assertTrue(games["custom"].player_info()["available"])
+
+    def test_catalog_rejects_invalid_metadata_and_paths(self):
+        for entries, reason in (
+            ([self.entry, self.entry], 'duplicates id "game-one"'),
+            ([dict(self.entry, id="Game One")], "id must start"),
+            ([dict(self.entry, name=" ")], "name must be a non-empty string"),
+            ([dict(self.entry, executable="relative.exe")], "executable must be an absolute path"),
+            ([dict(self.entry, working_directory=None)], "working_directory must be an absolute path"),
+            ([dict(self.entry, shell="anything")], "optional working_directory"),
+        ):
+            with self.subTest(reason=reason):
+                self.write(entries)
+                with self.assertRaisesRegex(ValueError, reason):
+                    server.load_catalog(self.catalog)
 
 
 class RoomTest(unittest.TestCase):

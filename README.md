@@ -40,6 +40,20 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 | `--no-webrtc` | Use the adaptive WebSocket relay instead of trying a direct connection. |
 | `--token-file PATH` | Create or reuse a private invitation file so the URL survives restarts. |
 
+### Check a local game catalog
+
+Keep a JSON catalog on the host outside the repository. Each game needs an `id` of up to 64 lowercase letters, digits or hyphens, starting with a letter or digit, a display `name`, and an absolute `executable` path. An optional absolute `working_directory` defaults to the executable's folder.
+
+```json
+{
+  "games": [
+    {"id": "my-game", "name": "My Game", "executable": "C:/Games/My Game/game.exe"}
+  ]
+}
+```
+
+Run `python server.py --check-catalog PATH` to validate the file and see each game's ID, name and availability. This check looks for files and folders without launching a game. To stream a game, start a room with `--exe` or `--title`.
+
 ### Sonic.exe: The Disaster 2D Remake
 
 Install the game with its launcher, then point the room at the game and its bundled server:
