@@ -2,6 +2,8 @@
 !/server.py
 !/streaming.py
 !/realtime.py
+!/video.py
+!/linux_host.py
 !/requirements.txt
 !/web
 !/tests

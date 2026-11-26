@@ -56,6 +56,17 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(games["custom"].working_directory, configured)
         self.assertTrue(games["custom"].player_info()["available"])
 
+    def test_catalog_keeps_host_only_launch_arguments(self):
+        self.write([dict(self.entry, arguments=["-screen-width", "960"]), dict(self.entry, id="plain")])
+        games = server.load_catalog(self.catalog)
+        self.assertEqual(games["game-one"].arguments, ("-screen-width", "960"))
+        self.assertEqual(games["plain"].arguments, ())
+        self.assertNotIn("arguments", games["game-one"].player_info())
+        for bad in ("-screen-width 960", [960]):
+            self.write([dict(self.entry, arguments=bad)])
+            with self.assertRaisesRegex(ValueError, "arguments must be a list of strings"):
+                server.load_catalog(self.catalog)
+
     def test_catalog_resolves_a_profile_relative_to_the_catalog(self):
         (self.root / 'controls.json').write_text(json.dumps(server.DEFAULT_GAME), encoding='utf-8')
         self.write([dict(self.entry, profile='controls.json')])

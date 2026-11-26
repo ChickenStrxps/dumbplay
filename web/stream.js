@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const MAX = 4 * 1024 * 1024;
+  const AVC = {codec: 'avc1.42e01f', codedWidth: 848, codedHeight: 480, optimizeForLatency: true};
   const decodeImage = async blob => {
     if (window.createImageBitmap) return createImageBitmap(blob);
     const url = URL.createObjectURL(blob), img = new Image();
@@ -111,6 +112,35 @@
     }
   }
 
+  class VideoReceiver {
+    constructor(paint, send, failed) {
+      this.key = true;
+      this.send = send;
+      this.decoder = new VideoDecoder({output: frame => {
+        try { paint(frame, frame.displayWidth, frame.displayHeight); this.send({a: frame.timestamp}); }
+        finally { frame.close(); }
+      }, error: failed});
+      this.decoder.configure(AVC);
+    }
+    receive(data) {
+      if (this.decoder.state !== 'configured' || data.byteLength <= 5 || data.byteLength > MAX) return;
+      try {
+        const view = new DataView(data), key = view.getUint8(4) === 1;
+        if (this.decoder.decodeQueueSize > 5) this.recover();
+        if (this.key && !key) return;
+        this.decoder.decode(new EncodedVideoChunk({type: key ? 'key' : 'delta', timestamp: view.getUint32(0),
+          data: new Uint8Array(data, 5)}));
+        this.key = false;
+      } catch { this.recover(); }
+    }
+    recover() {
+      if (this.key || this.decoder.state === 'closed') return;
+      this.decoder.reset(); this.decoder.configure(AVC); this.key = true;
+      this.send({resync: true});
+    }
+    close() { if (this.decoder.state !== 'closed') this.decoder.close(); }
+  }
+
   class Session {
     constructor(options) {
       Object.assign(this, options); this.stopped = false; this.channel = null; this.socket = null;
@@ -127,7 +157,11 @@
       try {
         const data = JSON.parse(raw);
         if (data.p) this.onPing(Math.round(performance.now() - data.p));
-        if (data.state) { this.receiver.state(data.state); if (!data.state.ready) this.onState('starting'); }
+        if (data.state) {
+          this.hostReady = data.state.ready;
+          this.receiver.state(data.state);
+          if (!data.state.ready) this.onState('starting');
+        }
       } catch { this.receiver.recover(); }
     }
     async start() {
@@ -135,29 +169,39 @@
       if (this.rtc && window.RTCPeerConnection) {
         try { await this.connectRTC(); } catch { this.pc?.close(); this.pc = null; this.channel = null; }
       }
-      if (!this.channel && !this.stopped) this.connectSocket();
+      if (!this.channel && !this.stopped) await this.connectSocket();
       return this.finished;
     }
     async connectRTC() {
       const pc = this.pc = new RTCPeerConnection({iceServers: this.ice});
       const control = pc.createDataChannel('control');
-      const picture = pc.createDataChannel('picture', {ordered: false, maxRetransmits: 0});
-      picture.binaryType = 'arraybuffer'; picture.onmessage = e => void this.receiver.receive(e.data);
+      const codecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs.filter(c => c.mimeType.toLowerCase() === 'video/h264');
+      const nativeVideo = this.video && codecs?.length && HTMLVideoElement.prototype.requestVideoFrameCallback;
+      const picture = nativeVideo ? null : pc.createDataChannel('picture', {ordered: false, maxRetransmits: 0});
+      if (picture) { picture.binaryType = 'arraybuffer'; picture.onmessage = e => void this.receiver.receive(e.data); }
+      else pc.addTransceiver('video', {direction: 'recvonly'}).setCodecPreferences(codecs);
       control.onmessage = e => this.message(e.data);
       pc.addTransceiver('audio', {direction: 'recvonly'});
-      pc.ontrack = e => { this.audioTrack = e.track; this.bindAudio(); };
+      pc.ontrack = e => {
+        if (e.track.kind === 'video') {
+          if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 0;
+          this.bindVideo(e.track);
+        } else { this.audioTrack = e.track; this.bindAudio(); }
+      };
       let active = false;
       const fallback = () => {
         if (!active || this.stopped) return;
         active = false; this.channel = null; this.pc = null; this.audioTrack = null;
         this.audioSource?.disconnect(); this.audioSource = null;
         this.playout?.pause(); if (this.playout) this.playout.srcObject = null; this.playout = null;
-        pc.close(); this.connectSocket();
+        this.clearVideo(); pc.close(); void this.connectSocket();
       };
-      control.onclose = picture.onclose = fallback;
+      control.onclose = fallback;
+      if (picture) picture.onclose = fallback;
       const ready = new Promise((resolve, reject) => {
-        const opened = () => { if (control.readyState === 'open' && picture.readyState === 'open') resolve(); };
-        control.onopen = picture.onopen = opened;
+        const opened = () => { if (control.readyState === 'open' && (!picture || picture.readyState === 'open')) resolve(); };
+        control.onopen = opened;
+        if (picture) picture.onopen = opened;
         pc.onconnectionstatechange = () => {
           if (['failed', 'closed'].includes(pc.connectionState)) {
             reject(Error('Direct connection unavailable'));
@@ -183,23 +227,77 @@
         await pc.setRemoteDescription(await res.json());
         await Promise.race([ready, new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(Error('Direct connection timed out')), {once: true}))]);
         if (this.stopped || abort.signal.aborted) throw Error('Stopped');
-        this.channel = control; active = true; this.path = 'Direct'; this.onOpen(); this.send({sound: this.soundOn}); this.bindAudio();
+        this.channel = control; active = true; this.path = nativeVideo ? 'Direct H.264' : 'Direct';
+        this.lastFrame = performance.now(); this.onOpen(); this.send({sound: this.soundOn}); this.bindAudio();
         // A live control channel with stuck/lost picture traffic must fall back too.
         this.rtcWatch = setInterval(() => {
-          if (this.receiver.hostSeq > this.receiver.seq && performance.now() - this.receiver.lastPaint > 5000) pc.close();
+          if (nativeVideo ? this.hostReady && performance.now() - this.lastFrame > 3500
+            : this.receiver.hostSeq > this.receiver.seq && performance.now() - this.receiver.lastPaint > 5000) pc.close();
         }, 1000);
       } finally { clearTimeout(deadline); }
     }
-    connectSocket() {
+    paintVideo(frame, width, height) {
+      if (this.stopped || !width || !height) return;
+      if (this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width; this.canvas.height = height;
+      }
+      this.canvas.getContext('2d').drawImage(frame, 0, 0);
+      this.lastFrame = performance.now(); this.onPaint();
+    }
+    bindVideo(track) {
+      const video = this.videoElement = document.createElement('video');
+      video.muted = video.autoplay = video.playsInline = true;
+      video.srcObject = new MediaStream([track]);
+      const draw = () => {
+        if (this.videoElement !== video) return;
+        this.paintVideo(video, video.videoWidth, video.videoHeight);
+        video.requestVideoFrameCallback(draw);
+      };
+      video.requestVideoFrameCallback(draw);
+      void video.play().catch(() => {});
+    }
+    clearVideo() {
+      if (this.videoElement) {
+        this.videoElement.pause(); this.videoElement.srcObject = null; this.videoElement = null;
+      }
+    }
+    async connectSocket(allowVideo = true) {
       if (this.stopped || this.socket) return;
-      clearInterval(this.rtcWatch);
+      clearInterval(this.rtcWatch); this.clearVideo();
+      let useVideo = false;
+      if (allowVideo && this.video && window.VideoDecoder) {
+        try { useVideo = (await VideoDecoder.isConfigSupported(AVC)).supported; } catch {}
+      }
+      if (this.stopped || this.socket) return;
       this.receiver.close();
       this.receiver = new PictureReceiver(this.canvas, data => this.send(data), meta => { this.lastFrame = performance.now(); this.onPaint(meta); });
-      const socket = this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${this.base}/ws?v=2&${this.query}`);
+      const socket = this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${this.base}/ws?v=${useVideo ? 3 : 2}&${this.query}`);
+      const downgrade = () => {
+        if (this.stopped || this.socket !== socket) return;
+        this.socket = null; socket.close(); this.videoReceiver?.close(); this.videoReceiver = null;
+        this.audioAbort?.abort(); clearInterval(this.relayWatch); void this.connectSocket(false);
+      };
+      if (useVideo) {
+        this.videoReceiver = new VideoReceiver((...frame) => this.paintVideo(...frame), data => this.send(data), downgrade);
+        this.lastFrame = performance.now();
+        this.relayWatch = setInterval(() => {
+          if (this.hostReady && performance.now() - this.lastFrame > 3500) downgrade();
+        }, 1000);
+      }
       socket.binaryType = 'arraybuffer';
-      socket.onopen = () => { this.path = 'Relay'; this.onOpen(); if (this.soundOn) void this.startAudioFallback(); };
-      socket.onmessage = e => { if (typeof e.data === 'string') this.message(e.data); else void this.receiver.receive(e.data); };
-      socket.onclose = e => { if (e.code === 4010) this.onLost(); this.close(); };
+      socket.onopen = () => { this.path = useVideo ? 'Relay H.264' : 'Relay'; this.onOpen(); if (this.soundOn) void this.startAudioFallback(); };
+      socket.onmessage = e => {
+        if (this.socket !== socket) return;
+        if (typeof e.data === 'string') this.message(e.data);
+        else if (useVideo) this.videoReceiver.receive(e.data);
+        else void this.receiver.receive(e.data);
+      };
+      socket.onclose = e => {
+        if (this.socket !== socket) return;
+        if (e.code === 4010) this.onLost();
+        else if (useVideo) { downgrade(); return; }
+        this.close();
+      };
     }
     bindAudio() {
       if (!this.context || !this.audioTrack || !this.pc) return;
@@ -286,6 +384,7 @@
     close() {
       if (this.stopped) return;
       this.stopped = true; clearInterval(this.timer); clearInterval(this.rtcWatch); this.offerAbort?.abort();
+      clearInterval(this.relayWatch); this.clearVideo(); this.videoReceiver?.close();
       this.receiver.close(); this.channel = null; this.socket?.close(); this.pc?.close();
       void this.setSound(false); this.resolve();
     }

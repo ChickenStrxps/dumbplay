@@ -3,7 +3,7 @@
 ![DumbPlay animated overview](docs/assets/hero.gif)
 [Still image](docs/assets/hero.png)
 
-Give friends one link and let each of them play a game running on your Windows PC, from a browser on a computer, phone or console. Every player gets their own seat: a private screen, their own controls and their own sound. The games stay out of your way while you keep using the PC.
+Give friends one link and let them play games running on your computer from a browser. Each seat has its own game screen, controls and sound. The games run in the background while you keep using the host.
 
 ## Start
 
@@ -58,6 +58,18 @@ Run `python server.py --check-catalog PATH` to validate the file and see each ga
 Run `python server.py --catalog PATH --seats 2` to let each player pick and switch their own game. A reload keeps the current game. A seat closes its game after 20 seconds without a player heartbeat. Save before switching. Seats have separate game processes, and each game controls where its saves are stored. Use `--audio-helper` to stream game audio to the browser.
 
 For a fixed-game room, use `--exe` or `--title`. Adding `--catalog PATH` to either mode lets invited players see availability at `/catalog`.
+
+### Linux catalog room
+
+Install Xvfb, xauth, xdotool and the Python dependencies. For audio, also install FFmpeg with PulseAudio support and run the room in a user session with PulseAudio or PipeWire's PulseAudio service.
+
+```
+python server.py --linux-host --catalog PATH --seats 1 --token-file PRIVATE_PATH --no-webrtc --low-latency
+```
+
+The Linux room launches one game at a time on a private 960×540 display. Point each catalog entry at a Linux executable or a host-managed launcher script, such as one that starts Wine with a dedicated prefix. Games receive browser keyboard events, including the keys mapped from a controller. The virtual display isolates capture and keyboard focus. Use a sandboxed launcher when the game also needs filesystem isolation.
+
+For GPU rendering, add `--linux-gpu` and install Weston and Xwayland. Weston runs headlessly using the host graphics driver.
 
 ### Sonic.exe: The Disaster 2D Remake
 

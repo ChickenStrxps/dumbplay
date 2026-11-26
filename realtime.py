@@ -1,7 +1,7 @@
 """Optional WebRTC transport. Signalling stays behind the room's token and seat.
 
-Pictures use an unordered, non-retransmitting data channel. The exact same
-cumulative updates also work over WebSocket when direct UDP cannot connect.
+The low-latency mode sends H.264 over RTP. The original picture transport
+uses an unordered, non-retransmitting data channel.
 Audio uses WebRTC's Opus RTP track, or framed Opus over HTTP on Chromium.
 """
 import asyncio
@@ -101,7 +101,7 @@ class Engine:
             self.thread.join(2)
 
     async def _offer(self, seat, client, sdp, generation):
-        from aiortc import AudioStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+        from aiortc import AudioStreamTrack, VideoStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
         from aiortc.mediastreams import MediaStreamError
         room = self.room
         if not room.matches(seat, client, generation):
@@ -114,7 +114,27 @@ class Engine:
         channels = {}
         flow = Flow()
         track = None
+        native_video = room.video and any(line.startswith('m=video ') for line in sdp.splitlines())
         started = time.monotonic()
+
+        class Video(VideoStreamTrack):
+            def __init__(self):
+                super().__init__()
+                from video import H264
+                self.encoder = H264()
+                self.sequence = 0
+
+            async def recv(self):
+                while self.readyState == 'live' and room.matches(seat, client, generation):
+                    with seat.lock:
+                        frame = seat.raw
+                    if frame is not None and frame[0] != self.sequence:
+                        self.sequence, captured, image = frame
+                        packets = await asyncio.to_thread(self.encoder.encode, image, captured)
+                        if packets and room.matches(seat, client, generation):
+                            return packets[0]
+                    await asyncio.sleep(.004)
+                raise MediaStreamError
 
         class Audio(AudioStreamTrack):
             def __init__(self):
@@ -218,11 +238,12 @@ class Engine:
                     with seat.lock:
                         valid = room.matches(seat, client, generation) and time.monotonic() - seat.seen <= 20
                         snapshot, seq = seat.picture, seat.seq
+                        if not native_video: seat.picture_wanted = time.monotonic()
                     if not valid:
                         break
                     control, picture = channels.get('control'), channels.get('picture')
-                    if control and picture and control.readyState == picture.readyState == 'open':
-                        if flow.ready(snapshot, picture.bufferedAmount):
+                    if control and control.readyState == 'open' and (native_video or picture and picture.readyState == 'open'):
+                        if not native_video and flow.ready(snapshot, picture.bufferedAmount):
                             data = flow.prepare(snapshot)
                             for part in chunks(snapshot.seq, data):
                                 picture.send(part)
@@ -240,11 +261,16 @@ class Engine:
 
         try:
             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
+            if native_video:
+                sender = pc.addTrack(Video())
+                for transceiver in pc.getTransceivers():
+                    if transceiver.sender is sender:
+                        transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('video').codecs
+                                                         if c.mimeType.lower() == 'video/h264'])
             if room.audio:
                 track = Audio()
                 sender = pc.addTrack(track)
                 # Opus is negotiated by both sides; never send raw PCM over the internet.
-                from aiortc import RTCRtpSender
                 for transceiver in pc.getTransceivers():
                     if transceiver.sender is sender:
                         transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('audio').codecs if c.mimeType.lower() == 'audio/opus'])

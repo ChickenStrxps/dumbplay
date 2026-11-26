@@ -185,8 +185,27 @@ body.catalog-room main{max-width:92rem;position:relative}
 <script>
 const $ = id => document.getElementById(id);
 const base = location.pathname.replace(/\/$/, '');
-const streamReady = new Promise(resolve => { const script = document.createElement('script'); script.src = base + '/stream.js'; script.onload = script.onerror = resolve; document.head.append(script); });
-const PAD_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu'];
+const streamReady = new Promise(resolve => { const script = document.createElement('script'); script.src = base + '/stream.js?v=3'; script.onload = script.onerror = resolve; document.head.append(script); });
+/* Button names follow the controller each player holds. Browsers report every pad in the
+   same "standard" order (bottom face button first), so only the names change. */
+const PAD_LAYOUTS = {
+  xbox: {name: 'Xbox', buttons: ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu']},
+  playstation: {name: 'PlayStation', buttons: ['✕ Cross', '○ Circle', '□ Square', '△ Triangle', 'L1', 'R1', 'L2', 'R2', 'Create', 'Options']},
+  switch: {name: 'Nintendo', buttons: ['B', 'A', 'Y', 'X', 'L', 'R', 'ZL', 'ZR', '−', '+']},
+};
+function padLayout(id) {
+  const v = (id || '').toLowerCase();
+  if (/045e|xbox|xinput/.test(v)) return 'xbox';
+  if (/054c|playstation|dualsense|dualshock|wireless controller/.test(v)) return 'playstation';
+  if (/057e|nintendo|pro controller|joy-con/.test(v)) return 'switch';
+  return 'generic';
+}
+function padButtonNames(index, layout) {
+  if (PAD_LAYOUTS[layout]) return [PAD_LAYOUTS[layout].buttons[index] || 'Button ' + index];
+  if (index > 9) return ['Button ' + index];
+  if (index > 3) return [PAD_LAYOUTS.xbox.buttons[index] + ' / ' + PAD_LAYOUTS.playstation.buttons[index]];
+  return [PAD_LAYOUTS.xbox.buttons[index], PAD_LAYOUTS.playstation.buttons[index].split(' ')[0]];
+}
 const KEY_NAMES = {ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'Esc', Space: 'Space', Enter: 'Enter', Backspace: 'Backspace', ShiftLeft: 'Shift', ControlLeft: 'Ctrl'};
 const keyName = code => KEY_NAMES[code] || code.replace(/^(Key|Digit)/, '');
 let client; try { client = localStorage.getItem('dumbplay-client'); } catch {}
@@ -393,7 +412,7 @@ async function watch() {
     if (capabilities?.version === 2 && window.DumbStream && window.WebSocket && wsFails < 3) {
       let opened = false;
       const mine = activeStream = new DumbStream.Session({base, seat, client, query: seatQuery(), generation: playerSession?.generation,
-        canvas: $('screen'), ice: capabilities.ice, rtc: capabilities.rtc,
+        canvas: $('screen'), ice: capabilities.ice, rtc: capabilities.rtc, video: capabilities.video,
         onPaint: () => { if (version === streamVersion) { opened = true; wsFails = 0; shown++; overlay(); setStatus('live', 'Live'); } },
         onPing: value => { if (version === streamVersion) ping = value; },
         onState: () => { if (version === streamVersion) starting(); },
@@ -474,17 +493,32 @@ function bindTouch() {
 }
 
 /* Controller */
-let padKeys = new Set(), padSeen = false;
+let padKeys = new Set(), padSeen = false, padIndex = -1, padKind = '', padStatus = '';
+function choosePad() {
+  const pads = [...(navigator.getGamepads?.() || [])].filter(p => p && p.connected);
+  const active = pads.find(p => p.buttons.some(b => b.pressed) || p.axes.some(a => Math.abs(a) > .5));
+  if (active) padIndex = active.index;
+  return pads.find(p => p.index === padIndex) || active || pads[0];
+}
+function showPad(pad) {
+  const kind = pad ? padLayout(pad.id) : '';
+  const text = !pad ? 'Controller: press any button to connect'
+    : pad.mapping !== 'standard' ? `Controller: ${PAD_LAYOUTS[kind]?.name || 'unknown'} connected, buttons may be swapped in this browser. Chrome or Edge read it best.`
+    : `Controller: ${PAD_LAYOUTS[kind]?.name || 'gamepad'} connected`;
+  if (text !== padStatus) { padStatus = text; $('pad-state').textContent = text; }
+  if (kind !== padKind) { padKind = kind; if (scheme === 'controller') setScheme('controller'); }
+}
+addEventListener('gamepaddisconnected', e => { if (e.gamepad.index === padIndex) padIndex = -1; });
 function pollPad() {
-  const pad = navigator.getGamepads?.().find(Boolean); const next = new Set();
+  const pad = choosePad(); const next = new Set();
+  showPad(pad);
+  if (pad && !padSeen && pad.buttons.some(b => b.pressed)) { padSeen = true; setScheme('controller'); }
   if (pad && game) {
     const b = i => pad.buttons[i]?.pressed, x = pad.axes[0] || 0, y = pad.axes[1] || 0;
     if (b(12) || y < -.5) next.add('ArrowUp'); if (b(13) || y > .5) next.add('ArrowDown');
     if (b(14) || x < -.5) next.add('ArrowLeft'); if (b(15) || x > .5) next.add('ArrowRight');
     for (const a of game.actions) if (a.pad !== undefined && b(a.pad)) next.add(a.key);
-    if (next.size && !padSeen) { padSeen = true; setScheme('controller'); }
-    $('pad-state').textContent = 'Controller: connected';
-  } else if (!pad) $('pad-state').textContent = 'Controller: press any button to connect';
+  }
   for (const code of padKeys) if (!next.has(code)) key(code, false);
   for (const code of next) if (!padKeys.has(code)) key(code, true);
   padKeys = next; requestAnimationFrame(pollPad);
@@ -502,10 +536,10 @@ function setScheme(name) {
   $('pad').hidden = name !== 'touch' || Boolean(playerSession && playerSession.phase !== 'playing');
   const actions = game?.actions || [], rows = [];
   if (name === 'keyboard') { rows.push(row('Move', ['←', '↑', '↓', '→'])); for (const a of actions) rows.push(row(a.label, [keyName(a.key)])); }
-  if (name === 'controller') { rows.push(row('Move', ['D-pad', 'Left stick'])); for (const a of actions) if (a.pad !== undefined) rows.push(row(a.label, [PAD_NAMES[a.pad] || 'Button ' + a.pad])); }
+  if (name === 'controller') { rows.push(row('Move', ['D-pad', 'Left stick'])); for (const a of actions) if (a.pad !== undefined) rows.push(row(a.label, padButtonNames(a.pad, padKind))); }
   if (name === 'touch') { rows.push(row('Move', ['Arrow pad'])); for (const a of actions) if (a.touch !== false) rows.push(row(a.label, [a.short || a.label])); }
   $('legend').replaceChildren(...rows.slice(0, 6)); $('more').hidden = rows.length <= 6; $('more-list').replaceChildren(...rows.slice(6));
-  $('scheme-note').textContent = {keyboard: 'Click the page once, then play. Letters, numbers and Enter also work for typing in the game.', controller: 'Plug in or pair a controller, then press any button. It connects on its own.', touch: 'Buttons appear under the game. Hold to keep moving. Fullscreen keeps them on top.'}[name];
+  $('scheme-note').textContent = {keyboard: 'Click the page once, then play. Letters, numbers and Enter also work for typing in the game.', controller: padKind ? `Names match your ${PAD_LAYOUTS[padKind]?.name || ''} controller. The game itself sees a keyboard, so its own on-screen prompts may show keys.`.replace('  ', ' ') : 'Plug in or pair an Xbox, PlayStation or Switch controller, then press any button. Button names switch to match it.', touch: 'Buttons appear under the game. Hold to keep moving. Fullscreen keeps them on top.'}[name];
 }
 const menu = $('scheme-menu'), trigger = $('scheme');
 function toggleMenu(open) { menu.hidden = !open; trigger.setAttribute('aria-expanded', open); if (open) (menu.querySelector('[aria-selected=true]') || menu.firstElementChild).focus(); }
