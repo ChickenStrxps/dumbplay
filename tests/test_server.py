@@ -10,6 +10,7 @@ import threading
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import Mock, patch
 from http.server import ThreadingHTTPServer
 import server
 
@@ -54,6 +55,11 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(games["game-one"].working_directory, self.root)
         self.assertEqual(games["custom"].working_directory, configured)
         self.assertTrue(games["custom"].player_info()["available"])
+
+    def test_catalog_resolves_a_profile_relative_to_the_catalog(self):
+        (self.root / 'controls.json').write_text(json.dumps(server.DEFAULT_GAME), encoding='utf-8')
+        self.write([dict(self.entry, profile='controls.json')])
+        self.assertEqual(server.load_catalog(self.catalog)['game-one'].profile, server.DEFAULT_GAME)
 
     def test_catalog_rejects_invalid_metadata_and_paths(self):
         for entries, reason in (
@@ -116,6 +122,63 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.join("browser-three")[0], 409)
         self.assertEqual(self.request("POST", "/secret/leave", {"client": "browser-one"})[0], 204)
         self.assertEqual(json.loads(self.join("browser-three")[1])["seat"], 1)
+
+    def test_picker_retries_reconnects_and_fences_old_input_and_frames(self):
+        fixture = Path(__file__).resolve()
+        self.room.picker = True
+        self.room.catalog = {name: server.CatalogGame(name, name.title(), fixture, fixture.parent)
+                             for name in ('red', 'blue', 'broken')}
+        first, second = self.room.seats
+        one, two = 'browser-one', 'browser-two'
+
+        def select(client, seat, generation, game_id):
+            status, body, _ = self.request('POST', '/secret/select', {
+                'client': client, 'seat': seat, 'generation': generation, 'id': game_id,
+            })
+            return status, json.loads(body) if body else None
+
+        def playing(seat):
+            server.sync_selection(self.room, seat)
+            seat.phase = 'playing'
+            seat.publish(b'frame')
+            return seat.proc
+
+        with patch.object(server, 'SessionProcess') as launch:
+            launch.side_effect = lambda game, park: Mock()
+            self.assertEqual(json.loads(self.join(one)[1])['session']['phase'], 'idle')
+            self.join(two)
+            self.assertEqual(select(two, 1, 0, 'red')[0], 410)
+            self.assertEqual(select(one, 1, 0, 'missing')[0], 422)
+            self.assertEqual(select(one, 1, 0, 'red')[0], 202)
+            self.assertEqual(select(two, 2, 0, 'blue')[0], 202)
+            previous, unaffected = playing(first), playing(second)
+            self.room.press(first, [('KeyZ', True)], one, 1)
+            self.room.press(second, [('KeyX', True)], two, 1)
+            self.assertEqual(select(one, 1, 1, 'blue')[0], 202)
+            self.assertEqual(select(one, 1, 1, 'blue')[0], 200)
+            self.assertEqual(select(one, 1, 1, 'red')[0], 409)
+            self.assertEqual(json.loads(self.join(one)[1])['session']['generation'], 2)
+            self.assertEqual(self.request('GET', '/secret/frame?seat=1&client=browser-one&generation=1')[0], 410)
+            self.assertEqual(self.request('POST', '/secret/input', {
+                'seat': 1, 'client': one, 'generation': 1, 'events': [['KeyZ', True]],
+            })[0], 410)
+            playing(first)
+            previous.close.assert_called_once()
+            self.assertEqual(launch.call_count, 3)
+            self.assertIs(second.proc, unaffected)
+            self.assertEqual((first.held, second.held), (set(), {'KeyX'}))
+            launch.side_effect = OSError('fixture launch failure')
+            self.assertEqual(select(one, 1, 2, 'broken')[0], 202)
+            server.sync_selection(self.room, first)
+            status, failed = select(one, 1, 2, 'broken')
+            self.assertEqual((status, failed['phase']), (200, 'failed'))
+            self.assertTrue(failed['error'])
+            self.assertIsNone(first.proc)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(select(one, 1, 3, 'broken')[0], 202)
+            self.room.leave(two)
+            server.sync_selection(self.room, second)
+            unaffected.close.assert_called_once()
 
     def socket(self, client, seat=1):
         s = socket.create_connection(("127.0.0.1", self.http.server_port), timeout=5)

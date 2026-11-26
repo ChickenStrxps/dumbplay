@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#060608">
+<meta name="theme-color" content="#000000">
 <title>DumbPlay</title>
 <style>
 @font-face{font-family:Space;src:url('fonts/SpaceGrotesk.ttf');font-display:swap}
@@ -11,13 +11,20 @@
 :root{--bg:#060608;--surface:#0c0c11;--surface2:#14141b;--surface3:#1c1c25;--border:#23232d;--border2:#383846;--text:#eeedf5;--muted:#8d8a9e;--dim:#5a586b;--pink:#ff5cc8;--blue:#7c86ff;--deep:#8a1f6c;--ink:#0a060a;--green:#7fe3a4;--red:#ff7b86;--glow:#ff5cc822;--mono:Plex,ui-monospace,monospace;color-scheme:dark}
 html{font:clamp(15px,.5vw + 9px,24px)/1.5 Space,system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);min-height:100dvh}
+body{margin:0;background:#000;color:var(--text);min-height:100dvh}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
-button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--pink);outline-offset:3px}
+button:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--pink);outline-offset:3px}
 [hidden]{display:none!important}
 .eyebrow{font:.62rem var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 main{max-width:112rem;margin:auto;padding:0 clamp(14px,2.5vw,48px) 2rem}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4.2rem;border-bottom:1px solid var(--border)}
+.picker{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.7rem;align-items:center;border:1px solid #66334f;background:#100b10;padding:.65rem;margin:0 0 .85rem}
+.picker::before{content:"";position:absolute;left:-1px;top:-2px;width:min(18%,9rem);height:2px;background:var(--pink)}
+.picker label{color:var(--pink);font:.69rem var(--mono);text-transform:uppercase;padding:0 .3rem}
+.picker select{width:100%;min-height:2.75rem;color:var(--text);background:#050405;border:1px solid #533749;font:inherit;font-weight:600;padding:.45rem .7rem;text-overflow:ellipsis}
+.picker .btn{min-height:2.75rem;min-width:7rem;border-radius:0}
+.picker .btn:disabled{opacity:.55;cursor:default}
+.picker p{grid-column:2/-1;color:#edbddb;font-size:.82rem;margin:0}
 .brand{display:flex;align-items:center;gap:.7rem;font-weight:600;letter-spacing:-.04em;font-size:1.1rem}
 .brand-mark{background:var(--pink);color:var(--ink);border-radius:.45rem;padding:.1rem .5rem .2rem;font:700 1.15rem var(--mono);letter-spacing:-.12em}
 .brand small{display:block;font:.52rem var(--mono);letter-spacing:.16em;color:var(--muted);margin-top:.1rem}
@@ -93,27 +100,53 @@ footer{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;border
 .stage:fullscreen .stage-foot{display:none}
 .stage:fullscreen .pad{position:absolute;left:0;right:0;bottom:0;border:0;opacity:.75;pointer-events:none}
 .stage:fullscreen .pad button{pointer-events:auto}
+body.catalog-room main{max-width:92rem;position:relative}
+.catalog-room .brand{font-size:clamp(1.55rem,4.4vw,3.9rem);letter-spacing:-.085em;text-transform:uppercase;line-height:1}
+.catalog-room .brand-mark{display:grid;place-items:center;width:clamp(2.25rem,5vw,3.3rem);aspect-ratio:1;border-radius:0;padding:0 .15rem .1rem 0}
+.catalog-room .topbar{padding:.95rem 0}
+.catalog-room .stage,.catalog-room .card{border-radius:0;box-shadow:none;background:#0e0a0e}
+.catalog-room .stage-top{padding:0;gap:0}
+.catalog-room .stage-top strong{align-self:stretch;display:block;padding:.65rem .8rem;color:var(--ink);background:var(--pink)}
+.catalog-room .tools{gap:0}
+.catalog-room .tools .btn{background:transparent;color:var(--text);border:0;border-left:1px solid var(--border);border-radius:0}
+.catalog-room .overlay{overflow:hidden;background:#000}
+.catalog-room .overlay::before,.catalog-room .overlay::after{content:"";position:absolute;z-index:1;width:.8rem;height:.8rem;pointer-events:none}
+.catalog-room .overlay::before{top:.65rem;left:.65rem;border-top:1px solid var(--pink);border-left:1px solid var(--pink)}
+.catalog-room .overlay::after{bottom:.65rem;right:.65rem;border-bottom:1px solid var(--pink);border-right:1px solid var(--pink)}
+.catalog-room .overlay-content{position:relative;z-index:1;justify-self:stretch;align-self:end;padding:2rem .45rem .25rem;text-align:left;background:linear-gradient(0deg,#000 0%,#000e 50%,#0000 100%)}
+.catalog-room .overlay h2{font-size:clamp(1.4rem,3.5vw,3.4rem);line-height:1.05;letter-spacing:-.06em;text-wrap:balance}
+.catalog-room .overlay pre{display:none}
+#stars,#orbit{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#stars{position:fixed}
 @media(max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}.hero{padding:.9rem 0 .7rem}.steps{display:none}.brand small{display:none}.status .extra{display:none}}
+@media(max-width:470px){.picker{grid-template-columns:minmax(0,1fr) auto;gap:.5rem}.picker label,.picker p{grid-column:1/-1}.picker label{padding:0}.picker .btn{min-width:5.25rem;padding-inline:.5rem}.pad{gap:.4rem;padding:.45rem}.dpad{grid-template-columns:repeat(3,2.5rem);grid-template-rows:repeat(3,2.5rem)}.pad button{min-width:2.5rem;min-height:2.5rem;padding:0 .35rem}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style>
 </head>
 <body>
+<canvas id="stars" aria-hidden="true" hidden></canvas>
 <main>
   <div class="topbar">
-    <div class="brand"><span class="brand-mark">dp</span><div>dumbplay<small>PLAY TOGETHER FROM ANY SCREEN</small></div></div>
+    <div class="brand"><span class="brand-mark" id="brand-mark" aria-hidden="true">dp</span><div>dumbplay<small id="tagline">PLAY TOGETHER FROM ANY SCREEN</small></div></div>
     <div class="status" id="status" data-state="wait" role="status"><i></i><span id="status-text">Connecting</span><span class="extra" id="stats"></span></div>
   </div>
   <div class="hero">
     <div><div class="eyebrow" id="game-eyebrow">Game room</div><h1 id="title">Finding your seat<span>&hellip;</span></h1></div>
     <ol class="steps" id="steps"></ol>
   </div>
+  <form class="picker" id="picker" hidden>
+    <label for="game-picker">Game library</label>
+    <select id="game-picker" disabled><option value="">Loading games…</option></select>
+    <button class="btn primary" id="launch" type="submit" disabled>Launch</button>
+    <p id="picker-message" role="status" hidden></p>
+  </form>
   <div class="layout">
     <section class="stage" id="stage">
       <div class="stage-top"><strong id="game-name">Live view</strong>
         <div class="tools"><button class="btn" id="sound" hidden>Sound on</button><button class="btn primary" id="fullscreen">Fullscreen</button></div></div>
       <div class="viewport">
-        <canvas id="screen" width="480" height="270" aria-label="Your game screen"></canvas>
-        <div class="overlay" id="overlay"><div><pre id="ascii">[ &middot; &middot; &middot; ]</pre><h2 id="overlay-title">Connecting to the room</h2><p id="overlay-text">This takes a moment.</p></div></div>
+        <canvas id="screen" width="480" height="270" tabindex="0" aria-label="Your game screen"></canvas>
+        <div class="overlay" id="overlay"><canvas id="orbit" aria-hidden="true" hidden></canvas><div class="overlay-content"><pre id="ascii">[ &middot; &middot; &middot; ]</pre><h2 id="overlay-title">Connecting to the room</h2><p id="overlay-text">This takes a moment.</p></div></div>
       </div>
       <div class="pad" id="pad" hidden>
         <div class="dpad"><span></span><button data-code="ArrowUp" aria-label="Up">&#9650;</button><span></span><button data-code="ArrowLeft" aria-label="Left">&#9664;</button><span></span><button data-code="ArrowRight" aria-label="Right">&#9654;</button><span></span><button data-code="ArrowDown" aria-label="Down">&#9660;</button><span></span></div>
@@ -161,10 +194,19 @@ if (!client) { client = crypto.getRandomValues(new Uint32Array(4)).join('-'); tr
 let wanted = 0; try { wanted = +sessionStorage.getItem('dumbplay-seat') || 0; } catch {}
 let seat = 0, game = null, audio = false, allowed = new Set(), seq = 0, joining = false;
 let capabilities = null, activeStream = null;
+let defaultGame, playerSession = null, selecting = false, checkingSession = false, catalogLoaded = false;
 const post = (path, data, keepalive) => fetch(base + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({client, ...data}), cache: 'no-store', keepalive});
+const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const seatQuery = () => `seat=${seat}&client=${encodeURIComponent(client)}${playerSession ? `&generation=${playerSession.generation}` : ''}`;
 
 /* Status and overlay */
-function setStatus(state, text) { $('status').dataset.state = state; $('status-text').textContent = text; }
+function setStatus(state, text) {
+  const status = $('status'), label = $('status-text');
+  if (label.textContent !== text) label.textContent = text;
+  if (status.dataset.state === state) return;
+  status.dataset.state = state;
+  status.dispatchEvent(new Event('stream-state'));
+}
 function overlay(title, text) { $('overlay').hidden = !title; if (title) { $('overlay-title').textContent = title; $('overlay-text').textContent = text || ''; } }
 const frames = ['[ · · · ]', '[ ● · · ]', '[ · ● · ]', '[ · · ● ]']; let tick = 0;
 setInterval(() => { if (!$('overlay').hidden) $('ascii').textContent = frames[tick++ % 4]; }, 320);
@@ -173,7 +215,7 @@ setInterval(() => { if (!$('overlay').hidden) $('ascii').textContent = frames[ti
 function drawSeats(seats) {
   $('dots').replaceChildren(...seats.map(s => Object.assign(document.createElement('i'), {className: s.seat === seat ? 'me' : s.taken ? 'taken' : ''})));
   const taken = seats.filter(s => s.taken).length;
-  $('seat-of').textContent = seat ? `of ${seats.length} · ${taken} playing now` : 'waiting for a seat';
+  $('seat-of').textContent = seat ? `of ${seats.length}` : 'waiting for a seat';
   $('room-state').textContent = `ROOM · ${taken}/${seats.length} SEATS TAKEN`;
 }
 async function join() {
@@ -183,7 +225,15 @@ async function join() {
       const res = await post('/join', wanted ? {want: wanted} : {});
       const data = await res.json();
       drawSeats(data.seats);
-      if (res.ok) { seat = wanted = data.seat; try { sessionStorage.setItem('dumbplay-seat', seat); } catch {} game = data.game; audio = data.audio; capabilities = data.stream; allowed = new Set(data.keys); seq = 0; drawSeats(data.seats); describe(); break; }
+      if (res.ok) {
+        seat = wanted = data.seat;
+        try { sessionStorage.setItem('dumbplay-seat', seat); } catch {}
+        defaultGame = game = data.game; audio = data.audio; capabilities = data.stream;
+        allowed = new Set(data.keys); seq = 0; drawSeats(data.seats);
+        if (data.session) { applySession(data.session); void loadCatalog(); }
+        else { playerSession = null; $('picker').hidden = true; describe(); }
+        break;
+      }
       seat = 0; setStatus('wait', 'Room full'); $('title').textContent = 'Every seat is taken';
       overlay('Every seat is taken', 'You will get the next free seat automatically. Keep this page open.');
     } catch { setStatus('down', 'Offline'); overlay('Cannot reach the room', 'The host may have stopped it. Trying again…'); }
@@ -197,50 +247,160 @@ function describe() {
   document.title = `Seat ${seat} · ${game.name} · DumbPlay`;
   $('steps').replaceChildren(...(game.steps || []).map((text, i) => { const li = document.createElement('li'); li.innerHTML = `<b>${i + 1}</b>`; li.append(text); return li; }));
   $('touch-actions').replaceChildren(...game.actions.filter(a => a.touch !== false).map(a => { const b = document.createElement('button'); b.textContent = a.short || a.label; b.dataset.code = a.key; return b; }));
-  $('sound').hidden = !audio;
+  $('sound').hidden = !audio || Boolean(playerSession && playerSession.phase !== 'playing');
   bindTouch(); setScheme(scheme);
 }
+
+const picker = $('picker'), gamePicker = $('game-picker'), launchButton = $('launch');
+function pickerMessage(text) { const el = $('picker-message'); el.textContent = text || ''; el.hidden = !text; }
+function updatePicker() {
+  const current = playerSession?.id === gamePicker.value, phase = playerSession?.phase;
+  launchButton.disabled = selecting || !seat || !gamePicker.value || current && phase !== 'failed';
+  launchButton.textContent = current ? ({playing: 'Playing', starting: 'Starting…', switching: 'Switching…', failed: 'Retry'}[phase] || 'Launch')
+    : phase === 'playing' ? 'Switch game' : 'Launch';
+}
+async function loadCatalog(refresh = false) {
+  if (catalogLoaded && !refresh) return;
+  try {
+    const res = await fetch(base + '/catalog', {cache: 'no-store'});
+    if (!res.ok) throw Error(res.status);
+    const {games} = await res.json(), value = gamePicker.value || playerSession?.id;
+    gamePicker.replaceChildren(new Option(games.some(entry => entry.available) ? 'Choose a game' : 'No games installed', ''), ...games.map(entry => {
+      const option = new Option(entry.available ? entry.name : `${entry.name} (unavailable)`, entry.id);
+      option.disabled = !entry.available;
+      return option;
+    }));
+    if (value && games.some(entry => entry.id === value && entry.available)) gamePicker.value = value;
+    gamePicker.disabled = false;
+    catalogLoaded = true;
+    updatePicker();
+  } catch {
+    if (!catalogLoaded) pickerMessage('Could not load the game library. Trying again…');
+  }
+}
+function applySession(next) {
+  if (playerSession && next.generation < playerSession.generation) return;
+  const changed = next.generation !== playerSession?.generation;
+  if (!changed && (next.phase === playerSession.phase ||
+      ['playing', 'failed'].includes(playerSession.phase) && ['starting', 'switching'].includes(next.phase))) return;
+  playerSession = next;
+  if (picker.hidden) {
+    picker.hidden = false;
+    document.body.classList.add('catalog-room');
+    $('brand-mark').textContent = '>_'; $('tagline').hidden = true;
+    animateStars($('stars'), false); animateStars($('orbit'), true);
+  }
+  if (changed || next.phase === 'failed') resetStream();
+  game = next.game || {...defaultGame, name: 'Game room', tip: '', actions: []};
+  describe();
+  if (next.phase !== 'playing') $('game-name').textContent = 'Game screen';
+  if (changed && next.id) gamePicker.value = next.id;
+  updatePicker();
+  pickerMessage(next.error);
+  if (next.phase === 'idle') { setStatus('wait', 'Ready'); overlay('Choose a game', 'Pick a title from the library to start playing.'); }
+  else if (next.phase === 'failed') { setStatus('down', 'Game stopped'); overlay('Game stopped', next.error); }
+  else starting();
+}
+async function refreshSession() {
+  if (!seat || !playerSession || checkingSession) return;
+  const currentSeat = seat;
+  checkingSession = true;
+  const abort = new AbortController(), timeout = setTimeout(() => abort.abort(), 4000);
+  try {
+    const res = await fetch(`${base}/session?${seatQuery()}`, {cache: 'no-store', signal: abort.signal});
+    if (seat !== currentSeat) return;
+    if (res.status === 410) { lost(); return; }
+    if (res.ok) applySession(await res.json());
+    if (!catalogLoaded) void loadCatalog();
+  } catch {} finally { clearTimeout(timeout); checkingSession = false; }
+}
+setInterval(refreshSession, 650);
+gamePicker.addEventListener('change', () => { pickerMessage(); updatePicker(); });
+picker.addEventListener('focusin', () => releaseAll());
+picker.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (launchButton.disabled || !playerSession) return;
+  const target = {seat, id: gamePicker.value, generation: playerSession.generation};
+  selecting = true; updatePicker(); pickerMessage();
+  try {
+    const res = await post('/select', target);
+    if (seat !== target.seat) return;
+    if (res.status === 410) { lost(); return; }
+    const result = await res.json();
+    if (res.ok || res.status === 409) {
+      applySession(result);
+      if (res.status === 202) $('screen').focus({preventScroll: true});
+    }
+    else { pickerMessage(result.error || 'Could not switch games. Try again.'); if (res.status === 422) void loadCatalog(true); }
+  } catch { pickerMessage('Could not reach the room. Try again.'); }
+  finally { selecting = false; updatePicker(); }
+});
 
 /* Picture: the host pushes each new frame over one WebSocket, so frame rate does not depend
    on ping. Every frame is acknowledged on arrival; if frames arrive faster than they can be
    drawn, only the newest is drawn. Browsers or proxies without WebSocket fall back to one
    request per frame. */
 const ctx = $('screen').getContext('2d'); let shown = 0, fpsAt = performance.now(), ping = null, ws = null, wsFails = 0;
-async function paint(blob) {
+let streamVersion = 0;
+function resetStream() {
+  streamVersion++;
+  ws?.close(); activeStream?.close();
+  if (sound) { sound.on = false; sound.abort.abort(); sound.context.close().catch(() => {}); sound = null; }
+  $('sound').textContent = 'Sound on';
+  held.clear(); queue = [];
+  document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on'));
+  seq = 0; wsFails = 0; ping = null;
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+}
+async function paint(blob, version) {
   const image = await createImageBitmap(blob);
+  if (version !== streamVersion) { image.close?.(); return; }
   if ($('screen').width !== image.width || $('screen').height !== image.height) { $('screen').width = image.width; $('screen').height = image.height; }
   ctx.drawImage(image, 0, 0); image.close?.(); shown++; overlay(); setStatus('live', 'Live');
 }
-const starting = () => { setStatus('wait', 'Starting'); overlay('Starting your game', 'The host PC is opening your copy. It appears here on its own.'); };
+const starting = () => {
+  const switching = playerSession?.phase === 'switching';
+  setStatus('wait', switching ? 'Switching' : 'Starting');
+  overlay(switching ? `Switching to ${game.name}` : playerSession ? `Starting ${game.name}` : 'Starting your game', 'Your stream will appear here.');
+};
 function tell(message) { if (activeStream) return activeStream.send(message); if (ws?.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
 function stream() {
   return new Promise(done => {
-    const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}/ws?seat=${seat}&client=${client}`);
+    const version = streamVersion;
+    const s = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}/ws?${seatQuery()}`);
     let opened = false, latest = null, busy = false;
     s.binaryType = 'blob';
-    s.onopen = () => { opened = true; wsFails = 0; ws = s; flush(); };
+    s.onopen = () => { if (version === streamVersion) { opened = true; wsFails = 0; flush(); } };
     s.onmessage = async e => {
+      if (version !== streamVersion) return;
       if (typeof e.data === 'string') { const m = JSON.parse(e.data); if (m.p) ping = Math.round(performance.now() - m.p); if (m.ready === false) starting(); return; }
       s.send('{"a":1}'); latest = e.data;
       if (busy) return; busy = true;
-      while (latest) { const blob = latest; latest = null; try { await paint(blob); } catch {} }
+      while (latest) { const blob = latest; latest = null; try { await paint(blob, version); } catch {} }
       busy = false;
     };
-    s.onclose = e => { if (ws === s) ws = null; if (e.code === 4010) lost(); else if (!opened) wsFails++; done(); };
+    s.onclose = e => { if (ws === s) ws = null; if (version === streamVersion) { if (e.code === 4010) lost(); else if (!opened) wsFails++; } done(); };
   });
 }
 setInterval(() => tell({p: performance.now()}), 1000);
 async function watch() {
   for (;;) {
     if (!seat) { await join(); continue; }
+    if (playerSession && playerSession.phase !== 'playing') { await sleep(250); continue; }
+    const version = streamVersion;
     if (capabilities?.version === 2) await streamReady;
+    if (version !== streamVersion) continue;
     if (capabilities?.version === 2 && window.DumbStream && window.WebSocket && wsFails < 3) {
       let opened = false;
-      const mine = activeStream = new DumbStream.Session({base, seat, client, canvas: $('screen'), ice: capabilities.ice, rtc: capabilities.rtc,
-        onPaint: () => { opened = true; wsFails = 0; shown++; overlay(); setStatus('live', 'Live'); }, onPing: value => { ping = value; },
-        onState: () => starting(), onLost: () => lost(), onOpen: () => flush(),
-        onAudioError: () => { $('hint').textContent = 'Sound is not ready yet. Turn sound off and on to retry.'; }});
+      const mine = activeStream = new DumbStream.Session({base, seat, client, query: seatQuery(), generation: playerSession?.generation,
+        canvas: $('screen'), ice: capabilities.ice, rtc: capabilities.rtc,
+        onPaint: () => { if (version === streamVersion) { opened = true; wsFails = 0; shown++; overlay(); setStatus('live', 'Live'); } },
+        onPing: value => { if (version === streamVersion) ping = value; },
+        onState: () => { if (version === streamVersion) starting(); },
+        onLost: () => { if (version === streamVersion) lost(); }, onOpen: () => flush(),
+        onAudioError: () => { if (version === streamVersion) $('hint').textContent = 'Sound is not ready yet. Turn sound off and on to retry.'; }});
       try { await mine.start(); } catch {} finally { mine.close(); if (activeStream === mine) activeStream = null; }
+      if (version !== streamVersion) continue;
       if (!opened) wsFails++;
       $('sound').textContent = 'Sound on';
       if (seat) { setStatus('down', 'Reconnecting'); overlay('Connection lost', 'Trying again.'); await new Promise(r => setTimeout(r, 500)); }
@@ -248,18 +408,20 @@ async function watch() {
     }
     if (window.WebSocket && wsFails < 3) {
       await stream();
+      if (version !== streamVersion) continue;
       if (seat) { setStatus('down', 'Reconnecting'); if (wsFails) overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await new Promise(r => setTimeout(r, 500)); }
       continue;
     }
     try {
-      const res = await fetch(`${base}/frame?seat=${seat}&client=${client}&after=${seq}`, {cache: 'no-store'});
+      const res = await fetch(`${base}/frame?${seatQuery()}&after=${seq}`, {cache: 'no-store'});
+      if (version !== streamVersion) continue;
       if (res.status === 410) { lost(); continue; }
       if (res.status === 200) {
         seq = +res.headers.get('X-Seq');
-        await paint(await res.blob());
+        await paint(await res.blob(), version);
       } else if (res.headers.get('X-Ready') === '0') starting();
       else if (!res.ok) throw Error(res.status);
-    } catch { setStatus('down', 'Reconnecting'); overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await new Promise(r => setTimeout(r, 1000)); }
+    } catch { if (version === streamVersion) { setStatus('down', 'Reconnecting'); overlay('Connection lost', 'Trying again. Check your internet if this stays.'); await sleep(1000); } }
   }
 }
 setInterval(() => { const now = performance.now(); const fps = Math.round(shown * 1000 / (now - fpsAt)); shown = 0; fpsAt = now;
@@ -269,26 +431,34 @@ setInterval(() => fetch(base + '/seats', {cache: 'no-store'}).then(r => r.json()
 /* Input: key changes go out in order, over the picture's socket when it is open */
 const held = new Set(); let queue = [], sending = false;
 function key(code, down) {
-  if (!seat || !allowed.has(code) || down === held.has(code)) return;
+  if (!seat || playerSession && (playerSession.phase !== 'playing' || down && picker.contains(document.activeElement)) || !allowed.has(code) || down === held.has(code)) return;
   down ? held.add(code) : held.delete(code); queue.push([code, down]); flush();
   document.querySelectorAll(`.pad [data-code="${code}"]`).forEach(b => b.classList.toggle('on', down));
 }
 async function flush() {
   if (sending) return; sending = true;
   while (queue.length) {
-    const events = queue.splice(0, 64), started = performance.now();
+    const events = queue.splice(0, 64), started = performance.now(), version = streamVersion;
     if (tell({e: events})) continue;
-    try { const res = await post('/input', {seat, events}); if (res.status === 410) lost(); ping = Math.round(performance.now() - started); } catch {}
+    try {
+      const res = await post('/input', {seat, events, generation: playerSession?.generation});
+      if (version === streamVersion) { if (res.status === 410) lost(); else ping = Math.round(performance.now() - started); }
+    } catch {}
   }
   sending = false;
 }
-function lost() { seat = 0; ws?.close(); activeStream?.close(); held.clear(); queue = []; document.querySelectorAll('.pad .on').forEach(b => b.classList.remove('on')); }
+function lost() { seat = 0; playerSession = null; resetStream(); updatePicker(); }
 const releaseAll = () => [...held].forEach(code => key(code, false));
 addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
-addEventListener('pagehide', () => { activeStream?.close(); if (seat) post('/leave', {}, true).catch(() => {}); });
+addEventListener('pagehide', () => {
+  if (seat && playerSession) {
+    if (held.size) post('/input', {seat, generation: playerSession.generation, events: [...held].map(code => [code, false])}, true).catch(() => {});
+  } else if (seat) post('/leave', {}, true).catch(() => {});
+  activeStream?.close();
+});
 addEventListener('keydown', e => {
-  if ((e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
+  if (picker.contains(e.target) || (e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
   e.preventDefault(); document.activeElement?.blur?.(); if (!e.repeat) key(e.code, true);
 });
 addEventListener('keyup', e => { if (held.has(e.code)) { e.preventDefault(); key(e.code, false); } });
@@ -329,7 +499,7 @@ function setScheme(name) {
   scheme = name; try { localStorage.setItem('dumbplay-scheme', name); } catch {}
   $('scheme-sym').textContent = SCHEMES[name][0]; $('scheme-name').textContent = SCHEMES[name][1];
   document.querySelectorAll('[data-scheme]').forEach(b => b.setAttribute('aria-selected', b.dataset.scheme === name));
-  $('pad').hidden = name !== 'touch';
+  $('pad').hidden = name !== 'touch' || Boolean(playerSession && playerSession.phase !== 'playing');
   const actions = game?.actions || [], rows = [];
   if (name === 'keyboard') { rows.push(row('Move', ['←', '↑', '↓', '→'])); for (const a of actions) rows.push(row(a.label, [keyName(a.key)])); }
   if (name === 'controller') { rows.push(row('Move', ['D-pad', 'Left stick'])); for (const a of actions) if (a.pad !== undefined) rows.push(row(a.label, [PAD_NAMES[a.pad] || 'Button ' + a.pad])); }
@@ -361,10 +531,10 @@ $('sound').addEventListener('click', async function () {
     return;
   }
   if (sound) { sound.on = false; sound.reader?.cancel().catch(() => {}); sound.context.close().catch(() => {}); sound = null; this.textContent = 'Sound on'; return; }
-  const mine = sound = {on: true, context: new (window.AudioContext || window.webkitAudioContext)()}; this.textContent = 'Mute';
+  const mine = sound = {on: true, abort: new AbortController(), context: new (window.AudioContext || window.webkitAudioContext)()}; this.textContent = 'Mute';
   try {
     await mine.context.resume();
-    const res = await fetch(`${base}/audio?seat=${seat}&client=${client}`, {cache: 'no-store'}); if (!res.ok) throw Error(res.status);
+    const res = await fetch(`${base}/audio?${seatQuery()}`, {cache: 'no-store', signal: mine.abort.signal}); if (!res.ok) throw Error(res.status);
     const [format, gain] = res.headers.get('X-Audio').split(';'), float = format === 'f32', size = float ? 8 : 4, scale = float ? +gain : +gain / 32768;
     mine.reader = res.body.getReader(); let tail = new Uint8Array(0), next = mine.context.currentTime + .15;
     while (mine.on) {
@@ -377,9 +547,65 @@ $('sound').addEventListener('click', async function () {
       const now = mine.context.currentTime; if (next < now || next > now + .7) next = now + .12;
       const source = mine.context.createBufferSource(); source.buffer = buffer; source.connect(mine.context.destination); source.start(next); next += buffer.duration;
     }
-  } catch { $('hint').textContent = 'Sound is not ready yet. Try again in a moment.'; }
+  } catch { if (sound === mine) $('hint').textContent = 'Sound is not ready yet. Try again in a moment.'; }
   if (sound === mine) { mine.context.close().catch(() => {}); sound = null; this.textContent = 'Sound on'; }
 });
+
+function animateStars(canvas, orbit) {
+  canvas.hidden = false;
+  const context = canvas.getContext('2d'), reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const stars = Array.from({length: orbit ? 720 : 190}, () => Array.from({length: 5}, Math.random));
+  let width = 0, height = 0, visible = false, frame = 0, last = 0;
+  function draw(now) {
+    if (!width || !height) return;
+    context.clearRect(0, 0, width, height);
+    const time = reduced.matches ? 0 : now / 16000;
+    const scale = Math.min(width, height), cx = width * (orbit ? .57 : .81), cy = height * (orbit ? .47 : .26);
+    context.fillStyle = '#fff';
+    for (const [a, b, c, d, bright] of stars) {
+      let x, y;
+      if (orbit && a < .84) {
+        const angle = b * 2 * Math.PI + time * (.7 + 1.7 * (1 - c));
+        const radius = scale * (.25 + c ** 1.5 * .64);
+        const dx = Math.cos(angle) * radius, dy = Math.sin(angle) * radius * (.22 + d * .67);
+        x = cx + .96 * dx + .28 * dy;
+        y = cy - .28 * dx + .96 * dy;
+      } else {
+        const dx = a * width - cx, dy = b * height - cy;
+        const bend = .3 * Math.exp(-Math.hypot(dx, dy) / (scale * .29)) * Math.sin(time + d * 3);
+        x = cx + dx * Math.cos(bend) - dy * Math.sin(bend) + Math.sin(time + d * 6) * 3;
+        y = cy + dx * Math.sin(bend) + dy * Math.cos(bend);
+      }
+      if (orbit && Math.hypot(x - cx, y - cy) < scale * .19) continue;
+      context.globalAlpha = (.22 + bright * .68) * (orbit ? 1 - c * .42 : .8);
+      const size = .6 + bright * 1.25;
+      context.fillRect(x, y, size, size);
+    }
+    context.globalAlpha = 1;
+  }
+  function tick(now) {
+    if (now - last >= 45) { draw(now); last = now; }
+    frame = requestAnimationFrame(tick);
+  }
+  function update() {
+    cancelAnimationFrame(frame);
+    if (!visible || document.hidden) return;
+    draw(performance.now());
+    if (!reduced.matches && $('status').dataset.state !== 'live') frame = requestAnimationFrame(tick);
+  }
+  new ResizeObserver(([entry]) => {
+    ({width, height} = entry.contentRect);
+    const ratio = Math.min(1.5, devicePixelRatio || 1);
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    update();
+  }).observe(canvas);
+  new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update(); }).observe(canvas);
+  reduced.addEventListener('change', update);
+  $('status').addEventListener('stream-state', update);
+  document.addEventListener('visibilitychange', update);
+}
 
 setScheme(scheme); bindTouch(); watch(); requestAnimationFrame(pollPad);
 </script>

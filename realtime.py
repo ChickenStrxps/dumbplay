@@ -63,12 +63,12 @@ class Engine:
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
 
-    def offer(self, seat, client, sdp):
+    def offer(self, seat, client, sdp, generation=None):
         with self.offer_lock:
             if seat.index in self.offering:
                 raise ValueError('Seat is already negotiating')
             self.offering.add(seat.index)
-        future = asyncio.run_coroutine_threadsafe(self._offer(seat, client, sdp), self.loop)
+        future = asyncio.run_coroutine_threadsafe(self._offer(seat, client, sdp, generation), self.loop)
         try:
             return future.result(18)
         except concurrent.futures.TimeoutError:
@@ -100,12 +100,14 @@ class Engine:
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.thread.join(2)
 
-    async def _offer(self, seat, client, sdp):
+    async def _offer(self, seat, client, sdp, generation):
         from aiortc import AudioStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
         from aiortc.mediastreams import MediaStreamError
         room = self.room
+        if not room.matches(seat, client, generation):
+            raise ValueError('Seat expired')
         await self._drop(seat.index)
-        if seat.owner != client:
+        if not room.matches(seat, client, generation):
             raise ValueError('Seat expired')
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**item) for item in self.ice_servers]))
         self.peers[seat.index] = pc
@@ -123,7 +125,8 @@ class Engine:
                 self.pts = 0
                 self.clock = None
                 with seat.lock:
-                    seat.listeners.add(self.listener)
+                    if room.matches(seat, client, generation):
+                        seat.listeners.add(self.listener)
 
             async def recv(self):
                 if self.readyState != 'live':
@@ -131,6 +134,8 @@ class Engine:
                 if self.clock is None:
                     self.clock = time.monotonic()
                 await asyncio.sleep(max(0, self.clock + self.pts / 44100 - time.monotonic()))
+                if not room.matches(seat, client, generation):
+                    raise MediaStreamError
                 # Never replay stale sound after the event loop or network stalls.
                 if time.monotonic() - self.clock - self.pts / 44100 > .1:
                     self.clock = time.monotonic() - self.pts / 44100
@@ -169,7 +174,7 @@ class Engine:
 
             @channel.on('message')
             def message(raw):
-                if seat.owner != client:
+                if not room.touch(seat, client, generation):
                     channel.close()
                     return
                 try:
@@ -178,7 +183,6 @@ class Engine:
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise ValueError('Invalid message')
-                    seat.seen = time.monotonic()
                     if 'a' in data:
                         flow.receipt(data['a'])
                     if data.get('resync'):
@@ -191,7 +195,7 @@ class Engine:
                         events = data['e']
                         if not isinstance(events, list) or len(events) > 64:
                             raise ValueError('Invalid input')
-                        room.press(seat, [(str(code), bool(down)) for code, down in events])
+                        room.press(seat, [(str(code), bool(down)) for code, down in events], client, generation)
                     if 'p' in data:
                         channel.send(json.dumps({'p': float(data['p'])}))
                 except (ValueError, TypeError, OverflowError):
@@ -211,18 +215,20 @@ class Engine:
             last_status = 0
             try:
                 while not room.stop.is_set() and pc.connectionState not in ('closed', 'failed'):
-                    if seat.owner != client or time.monotonic() - seat.seen > 20:
+                    with seat.lock:
+                        valid = room.matches(seat, client, generation) and time.monotonic() - seat.seen <= 20
+                        snapshot, seq = seat.picture, seat.seq
+                    if not valid:
                         break
                     control, picture = channels.get('control'), channels.get('picture')
                     if control and picture and control.readyState == picture.readyState == 'open':
-                        snapshot = seat.picture
                         if flow.ready(snapshot, picture.bufferedAmount):
                             data = flow.prepare(snapshot)
                             for part in chunks(snapshot.seq, data):
                                 picture.send(part)
                         now = time.monotonic()
                         if now - last_status > .5:
-                            control.send(json.dumps({'state': {'seq': seat.seq, 'ready': bool(seat.picture)}}))
+                            control.send(json.dumps({'state': {'seq': seq, 'ready': bool(snapshot)}}))
                             last_status = now
                     elif time.monotonic() - started > 20:
                         break
@@ -243,7 +249,7 @@ class Engine:
                     if transceiver.sender is sender:
                         transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('audio').codecs if c.mimeType.lower() == 'audio/opus'])
             await pc.setLocalDescription(await pc.createAnswer())
-            if seat.owner != client or self.peers.get(seat.index) is not pc:
+            if not room.matches(seat, client, generation) or self.peers.get(seat.index) is not pc:
                 raise ValueError('Negotiation replaced')
             asyncio.create_task(pump())
             return {'sdp': pc.localDescription.sdp, 'type': pc.localDescription.type}

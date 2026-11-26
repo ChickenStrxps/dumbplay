@@ -178,7 +178,7 @@
         });
         if (this.stopped || abort.signal.aborted) throw Error('Stopped');
         const res = await fetch(this.base + '/offer', {method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store', signal: abort.signal,
-          body: JSON.stringify({client: this.client, seat: this.seat, type: 'offer', sdp: pc.localDescription.sdp})});
+          body: JSON.stringify({client: this.client, seat: this.seat, generation: this.generation, type: 'offer', sdp: pc.localDescription.sdp})});
         if (!res.ok) throw Error('Direct connection unavailable');
         await pc.setRemoteDescription(await res.json());
         await Promise.race([ready, new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(Error('Direct connection timed out')), {once: true}))]);
@@ -195,7 +195,7 @@
       clearInterval(this.rtcWatch);
       this.receiver.close();
       this.receiver = new PictureReceiver(this.canvas, data => this.send(data), meta => { this.lastFrame = performance.now(); this.onPaint(meta); });
-      const socket = this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${this.base}/ws?v=2&seat=${this.seat}&client=${encodeURIComponent(this.client)}`);
+      const socket = this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${this.base}/ws?v=2&${this.query}`);
       socket.binaryType = 'arraybuffer';
       socket.onopen = () => { this.path = 'Relay'; this.onOpen(); if (this.soundOn) void this.startAudioFallback(); };
       socket.onmessage = e => { if (typeof e.data === 'string') this.message(e.data); else void this.receiver.receive(e.data); };
@@ -253,7 +253,7 @@
           }, error: () => abort.abort()});
           decoder.configure({codec: 'opus', sampleRate: 48000, numberOfChannels: 2});
         }
-        const res = await fetch(`${this.base}/audio?seat=${this.seat}&client=${encodeURIComponent(this.client)}${opus ? '&codec=opus' : ''}`, {cache: 'no-store', signal: abort.signal});
+        const res = await fetch(`${this.base}/audio?${this.query}${opus ? '&codec=opus' : ''}`, {cache: 'no-store', signal: abort.signal});
         if (!res.ok) throw Error('Sound unavailable');
         const [kind, gain] = res.headers.get('X-Audio').split(';');
         let tail = new Uint8Array(0); const reader = res.body.getReader();

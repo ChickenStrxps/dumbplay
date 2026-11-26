@@ -33,7 +33,7 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 | --- | --- |
 | `--seats N` | Copies of `--exe` to run, 1 to 8. |
 | `--game NAME` | Control guide shown to players: a bundled name such as `disaster`, or a path to your own JSON profile. |
-| `--catalog PATH` | Opt in to serving game availability at `/catalog` under the room link. |
+| `--catalog PATH` | Offer the game library in the room. With `--exe` or `--title`, publish availability and keep the fixed game. |
 | `--with PATH` | Extra program to run with the room, such as the game's own server. |
 | `--audio-helper PATH` | Stream each seat's game sound to its player (see Sound). |
 | `--visible` | Leave launched windows on the desktop. |
@@ -43,7 +43,7 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 
 ### Check a local game catalog
 
-Keep a JSON catalog on the host outside the repository. Each game needs an `id` of up to 64 lowercase letters, digits or hyphens, starting with a letter or digit, a display `name`, and an absolute `executable` path. An optional absolute `working_directory` defaults to the executable's folder.
+Keep a JSON catalog on the host outside the repository. Each game needs an `id` of up to 64 lowercase letters, digits or hyphens, starting with a letter or digit, a display `name`, and an absolute `executable` path. An optional absolute `working_directory` defaults to the executable's folder. For game-specific controls, set `profile` to a bundled profile name or a JSON path relative to the catalog.
 
 ```json
 {
@@ -53,9 +53,11 @@ Keep a JSON catalog on the host outside the repository. Each game needs an `id` 
 }
 ```
 
-Run `python server.py --check-catalog PATH` to validate the file and see each game's ID, name and availability. This check looks for files and folders without launching a game. To stream a game, start a room with `--exe` or `--title`.
+Run `python server.py --check-catalog PATH` to validate the file and see each game's ID, name and availability. This check looks for files and folders without launching a game.
 
-With `--catalog PATH`, players who have the room link can read the same availability data by appending `/catalog`. The room still streams the game selected at startup.
+Run `python server.py --catalog PATH --seats 2` to let each player pick and switch their own game. A reload keeps the current game. A seat closes its game after 20 seconds without a player heartbeat. Save before switching. Seats have separate game processes, and each game controls where its saves are stored. Use `--audio-helper` to stream game audio to the browser.
+
+For a fixed-game room, use `--exe` or `--title`. Adding `--catalog PATH` to either mode lets invited players see availability at `/catalog`.
 
 ### Sonic.exe: The Disaster 2D Remake
 
