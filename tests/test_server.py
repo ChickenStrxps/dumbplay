@@ -94,6 +94,20 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/secret/../server.py")[0], 404)
         self.assertEqual(self.request("GET", "/secret/%2e%2e/server.py")[0], 404)
 
+    def test_catalog_endpoint_requires_opt_in_and_the_room_token(self):
+        self.assertEqual(self.request("GET", "/secret/catalog")[0], 404)
+        with tempfile.TemporaryDirectory() as folder:
+            working_directory = Path(folder).resolve()
+            executable = working_directory / "Private install.exe"
+            self.room.catalog = {"game-one": server.CatalogGame("game-one", "Game One", executable, working_directory)}
+            self.assertEqual(self.request("GET", "/wrong/catalog")[0], 404)
+            status, data, headers = self.request("GET", "/secret/catalog")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(json.loads(data), {"games": [{"id": "game-one", "name": "Game One", "available": False}]})
+            executable.touch()
+            self.assertTrue(json.loads(self.request("GET", "/secret/catalog")[1])["games"][0]["available"])
+
     def test_each_browser_gets_its_own_seat(self):
         first = json.loads(self.join("browser-one")[1])
         self.assertEqual((first["seat"], first["game"]["name"]), (1, "Shared window"))

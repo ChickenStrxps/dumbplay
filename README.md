@@ -33,6 +33,7 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 | --- | --- |
 | `--seats N` | Copies of `--exe` to run, 1 to 8. |
 | `--game NAME` | Control guide shown to players: a bundled name such as `disaster`, or a path to your own JSON profile. |
+| `--catalog PATH` | Opt in to serving game availability at `/catalog` under the room link. |
 | `--with PATH` | Extra program to run with the room, such as the game's own server. |
 | `--audio-helper PATH` | Stream each seat's game sound to its player (see Sound). |
 | `--visible` | Leave launched windows on the desktop. |
@@ -53,6 +54,8 @@ Keep a JSON catalog on the host outside the repository. Each game needs an `id` 
 ```
 
 Run `python server.py --check-catalog PATH` to validate the file and see each game's ID, name and availability. This check looks for files and folders without launching a game. To stream a game, start a room with `--exe` or `--title`.
+
+With `--catalog PATH`, players who have the room link can read the same availability data by appending `/catalog`. The room still streams the game selected at startup.
 
 ### Sonic.exe: The Disaster 2D Remake
 

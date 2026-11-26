@@ -107,6 +107,10 @@ def load_catalog(path):
     return games
 
 
+def catalog_info(catalog):
+    return {'games': [game.player_info() for game in catalog.values()]}
+
+
 def room_token(path=None):
     """Optionally preserve an invitation across an intentional host restart."""
     if path is None: return secrets.token_urlsafe(24)
@@ -148,8 +152,9 @@ class Seat:
 
 
 class Room:
-    def __init__(self, token, seats, game=None, park=True, audio=False):
+    def __init__(self, token, seats, game=None, park=True, audio=False, *, catalog=None):
         self.token, self.seats, self.game, self.park, self.audio = token, seats, game or DEFAULT_GAME, park, audio
+        self.catalog = catalog
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.restored = threading.Event()
@@ -537,6 +542,9 @@ def make_handler(room):
             path, query = self.route()
             if path is None: self.reply(404); return
             if path == '': path = '/index.html'
+            if path == '/catalog' and room.catalog is not None:
+                self.reply(200, catalog_info(room.catalog))
+                return
             if path == '/ws':
                 try: seat = room.owned(int(query.get('seat', '')) - 1, query.get('client'))
                 except ValueError: seat = None
@@ -628,6 +636,7 @@ def main():
     mode.add_argument('--title', help='Exact title of an open window to share as a single seat')
     mode.add_argument('--exe', help='Game to launch once per seat, in the background')
     mode.add_argument('--check-catalog', metavar='PATH', type=Path, help='Validate a local game catalog and print availability as JSON')
+    parser.add_argument('--catalog', metavar='PATH', type=Path, help='Expose a local game catalog to players with the room link')
     parser.add_argument('--seats', type=int, default=1, help='How many copies of --exe to run (1-8)')
     parser.add_argument('--game', help='Control profile: a bundled name such as "disaster", or a path to a JSON profile')
     parser.add_argument('--with', dest='companion', help='Extra program to run alongside the room, such as a game server')
@@ -639,12 +648,15 @@ def main():
     parser.add_argument('--no-webrtc', action='store_true', help='Use adaptive WebSocket pictures instead of direct WebRTC')
     parser.add_argument('--token-file', help='Private local file for keeping the same invitation URL across restarts')
     args = parser.parse_args()
+    if args.check_catalog is not None and args.catalog is not None:
+        parser.error('Use --check-catalog to inspect a catalog, or --catalog to serve it with a room')
+    catalog_file = args.check_catalog or args.catalog
+    try:
+        catalog = load_catalog(catalog_file) if catalog_file is not None else None
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     if args.check_catalog is not None:
-        try:
-            catalog = load_catalog(args.check_catalog)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        print(json.dumps({'games': [game.player_info() for game in catalog.values()]}, indent=2))
+        print(json.dumps(catalog_info(catalog), indent=2))
         return
     if bool(args.title) == bool(args.exe): parser.error('Use either --title or --exe')
     if not 1 <= args.seats <= 8 or (args.title and args.seats != 1): parser.error('--seats must be 1-8, and needs --exe')
@@ -654,7 +666,7 @@ def main():
     seats = [Seat(0, title=args.title)] if args.title else [Seat(i, exe=str(Path(args.exe).resolve())) for i in range(args.seats)]
     try: token = room_token(args.token_file)
     except (OSError, ValueError) as exc: parser.error(str(exc))
-    room = Room(token, seats, game, park=not args.visible, audio=bool(args.audio_helper))
+    room = Room(token, seats, game, park=not args.visible, audio=bool(args.audio_helper), catalog=catalog)
     if not args.no_webrtc:
         try:
             from realtime import Engine
