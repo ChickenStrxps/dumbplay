@@ -1,4 +1,4 @@
-"""One Linux catalog seat on an authenticated, private X11 display."""
+"""Linux catalog seats on authenticated, private X11 displays."""
 import os
 import queue
 import secrets
@@ -8,7 +8,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -31,31 +31,75 @@ class Child(subprocess.Popen):
     def close(self):
         # Children such as Wine's server may outlive the initial launcher.
         for sig, timeout in ((signal.SIGTERM, 1), (signal.SIGKILL, 1)):
+            if not self.group_running():
+                break
             try:
                 os.killpg(self.pid, sig)
             except ProcessLookupError:
                 break
-            try:
-                self.wait(timeout)
-            except subprocess.TimeoutExpired:
-                continue
-        self.wait()
+            deadline = time.monotonic() + timeout
+            while self.group_running() and time.monotonic() < deadline:
+                time.sleep(.02)
+        if self.group_running():
+            raise TimeoutError('Game processes did not exit')
+        self.wait(timeout=1)
         if self.stdout:
             self.stdout.close()
 
+    def group_running(self):
+        if self.poll() is None:
+            return True
+        try:
+            os.killpg(self.pid, 0)
+        except ProcessLookupError:
+            return False
+        # Adopted zombies can still be listed in the group until init reaps them.
+        for path in Path('/proc').glob('[0-9]*/stat'):
+            try:
+                stat = path.read_bytes()
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+            state, _, group, *_ = stat.rsplit(b')', 1)[1].split()
+            if int(group) == self.pid and state != b'Z':
+                return True
+        return False
+
+
+@contextmanager
+def capture_authority(hosts):
+    # Pillow reads XAUTHORITY from the process environment. Each launcher
+    # still receives only the credentials for its own display.
+    with tempfile.TemporaryDirectory(prefix='dumbplay-capture-') as scratch:
+        authority = Path(scratch) / 'authority'
+        authority.touch(mode=0o600)
+        for host in hosts:
+            records = host.command('xauth', 'nlist', host.env['DISPLAY'],
+                                   capture_output=True, check=True).stdout
+            host.command('xauth', '-f', str(authority), 'nmerge', '-', input=records, check=True)
+        previous = os.environ.get('XAUTHORITY')
+        os.environ['XAUTHORITY'] = str(authority)
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop('XAUTHORITY', None)
+            else:
+                os.environ['XAUTHORITY'] = previous
+
 
 class X11Host:
-    def __init__(self, accelerated=False):
+    def __init__(self, accelerated=False, seat=1):
         self.resources = ExitStack()
         self.accelerated = accelerated
         self.env = dict(os.environ)
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'PULSE_SERVER', 'PULSE_SINK'):
             self.env.pop(key, None)
+        self.env['DUMBPLAY_SEAT'] = str(seat)
         self.monitor = None
         self.pressed = set()
 
-    def command(self, *cmd, **kwargs):
-        return subprocess.run(cmd, env=self.env, timeout=3, **kwargs)
+    def command(self, *cmd, timeout=3, **kwargs):
+        return subprocess.run(cmd, env=self.env, timeout=timeout, **kwargs)
 
     def __enter__(self):
         with self.resources as setup:
@@ -84,12 +128,6 @@ class X11Host:
                 raise RuntimeError('The private X11 display did not start')
             self.env['DISPLAY'] = ':' + number
             self.authorize(self.env['DISPLAY'], cookie)
-            previous_auth = os.environ.get('XAUTHORITY')
-            if previous_auth is None:
-                setup.callback(os.environ.pop, 'XAUTHORITY')
-            else:
-                setup.callback(os.environ.__setitem__, 'XAUTHORITY', previous_auth)
-            os.environ['XAUTHORITY'] = str(auth)
             self.setup_audio(setup)
             self.resources = setup.pop_all()
         return self
@@ -159,20 +197,27 @@ class X11Host:
             with seat.lock:
                 if not seat.hwnd or not seat.pending:
                     return
-                events, seat.pending = seat.pending, []
+                pending = seat.pending
+                events = pending[:]
             commands = []
+            pressed = self.pressed.copy()
             for code, down in events:
                 key = KEYSYMS[code]
                 commands.extend(('keydown' if down else 'keyup', '--delay', '0', key))
                 if down:
+                    pressed.add(key)
+                    # A failed xdotool batch may already have pressed this key.
                     self.pressed.add(key)
                 else:
-                    self.pressed.discard(key)
-            self.command('xdotool', *commands, check=True)
+                    pressed.discard(key)
+            self.command('xdotool', *commands, check=True, timeout=1)
+            self.pressed = pressed
+            with seat.lock:
+                del pending[:len(events)]
 
     def release_keys(self):
         if self.pressed:
-            self.command('xdotool', 'keyup', '--delay', '0', *sorted(self.pressed))
+            self.command('xdotool', 'keyup', '--delay', '0', *sorted(self.pressed), check=True, timeout=1)
             self.pressed.clear()
 
     def audio(self, room, seat):

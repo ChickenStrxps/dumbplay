@@ -18,7 +18,7 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass
-from contextlib import nullcontext
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -145,6 +145,7 @@ def room_token(path=None):
 
 class Seat:
     def __init__(self, index, title=None, exe=None):
+        self.host = None
         self.index, self.title, self.exe = index, title, exe
         self.hwnd = self.proc = None
         self.frame, self.seq = b'', 0
@@ -158,10 +159,12 @@ class Seat:
         self.listeners = set()
         self.sound = None  # 'f32' or 's16' once the audio helper is connected
         self.started = 0.0
+        self.next_group_check = 0.0
         self.lock = threading.Lock()
         self.keys = threading.Lock()  # keeps key messages in order across threads
         self.generation = 0
         self.running_generation = 0
+        self.cleanup_retry_at = 0
         self.selection = None
         self.phase = 'idle'
         self.error = None
@@ -193,6 +196,8 @@ class Seat:
 
 class Room:
     def __init__(self, token, seats, game=None, park=True, audio=False, *, catalog=None, picker=False):
+        if game is None and (picker or any(seat.exe for seat in seats)):
+            game = dict(DEFAULT_GAME, name='Game room', tip='')
         self.token, self.seats, self.game, self.park, self.audio = token, seats, game or DEFAULT_GAME, park, audio
         self.catalog = catalog
         self.picker = picker
@@ -263,6 +268,9 @@ class Room:
         return {'generation': seat.generation, 'id': game.id if game else None, 'phase': seat.phase,
                 'error': seat.error, 'game': profile}
 
+    def has_audio(self, seat):
+        return bool(seat.host.monitor) if seat.host else self.audio
+
     def select(self, seat, client, generation, game_id):
         with seat.lock:
             if seat.owner != client: return 410, b''
@@ -279,7 +287,7 @@ class Room:
             return 202, self.session(seat)
 
     def press(self, seat, events, client=None, generation=None):
-        """Pass key changes to a seat's window straight away, dropping repeats and unknown keys."""
+        """Queue key changes, dropping repeats and unknown keys."""
         with seat.lock:
             if client is not None and not self.matches(seat, client, generation): return False
             if self.picker and seat.phase != 'playing': return True
@@ -288,7 +296,8 @@ class Room:
                 if bool(down) == (code in seat.held): continue
                 (seat.held.add if down else seat.held.discard)(code)
                 seat.pending.append((code, bool(down)))
-        if seat.hwnd: (self.host.send_keys if self.host else send_keys)(seat)
+        # The Linux capture worker owns xdotool so it cannot block the WebRTC loop.
+        if seat.hwnd and not seat.host: send_keys(seat)
         return True
 
     def summary(self):
@@ -371,15 +380,21 @@ class SessionProcess:
 
     def close(self):
         import win32job
-        try:
-            win32job.TerminateJobObject(self.job, 1)
-            deadline = time.monotonic() + 3
-            while win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses']:
-                if time.monotonic() >= deadline: raise TimeoutError('Game processes did not exit')
-                time.sleep(.02)
-        finally:
-            self.job.Close()
-            self.handle.Close()
+        deadline = time.monotonic() + 3
+        terminated = False
+        while self.group_running():
+            if not terminated:
+                win32job.TerminateJobObject(self.job, 1)
+                terminated = True
+            if time.monotonic() >= deadline: raise TimeoutError('Game processes did not exit')
+            time.sleep(.02)
+        self.job.Close()
+        self.handle.Close()
+
+    def group_running(self):
+        import win32job
+        info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)
+        return bool(info['ActiveProcesses'])
 
 
 def fail_session(seat, generation, error):
@@ -396,38 +411,46 @@ def fail_session(seat, generation, error):
 def close_session(room, seat):
     with seat.keys:
         with seat.lock:
-            process, seat.proc = seat.proc, None
-        if process:
-            try:
-                if room.host:
-                    room.host.release_keys()
-                else:
-                    restore_game_volume(room, process.pid)
-            finally:
+            process = seat.proc
+        try:
+            if seat.host:
+                seat.host.release_keys()
+            elif process:
+                restore_game_volume(room, process.pid)
+        finally:
+            if process:
                 process.close()
+                with seat.lock:
+                    seat.proc = None
 
 
 def sync_selection(room, seat):
     with seat.lock:
         generation, game = seat.generation, seat.selection
-    if generation == seat.running_generation:
-        return False
+        if generation == seat.running_generation:
+            if game is not None or seat.phase != 'failed' or time.monotonic() < seat.cleanup_retry_at:
+                return False
     seat.running_generation = generation
     try:
         close_session(room, seat)
     except Exception as exc:
+        seat.cleanup_retry_at = time.monotonic() + 1
         print(f'Seat {seat.index + 1} cleanup: {exc}', flush=True)
         fail_session(seat, generation, 'The previous game could not shut down. Ask the host to check it.')
         return True
     with seat.lock:
         if seat.generation != generation:
             return True
-    if game is not None and not room.stop.is_set():
+        if game is None:
+            seat.phase, seat.error = 'idle', None
+            return True
+    if not room.stop.is_set():
         try:
-            process = room.host.launch(game) if room.host else SessionProcess(game, room.park)
+            process = seat.host.launch(game) if seat.host else SessionProcess(game, room.park)
             with seat.lock:
                 seat.proc = process
                 seat.started = time.monotonic()
+                seat.next_group_check = 0.0
                 if seat.generation == generation:
                     seat.phase = 'starting'
         except Exception as exc:
@@ -438,8 +461,14 @@ def sync_selection(room, seat):
 
 def check_session(room, seat, now):
     """Report an early exit or a window that never produced a usable frame."""
-    if not seat.proc: return False
+    if not seat.proc or seat.phase in ('idle', 'failed'): return False
     exit_code = seat.proc.poll()
+    if exit_code is not None and seat.host:
+        # The launcher can exit before the game. Keep process-table scans off the frame cadence.
+        if now >= seat.next_group_check and seat.proc.group_running():
+            seat.next_group_check = now + .5
+        if now < seat.next_group_check:
+            exit_code = None
     timeout = 60 if room.host else START_TIMEOUT
     if exit_code is None and (seat.phase != 'starting' or now - seat.started < timeout): return True
     error = ('Game did not produce video in time. Retry or ask the host to check it.' if exit_code is None
@@ -516,10 +545,10 @@ def send_keys(seat):
 
 def run_seat(room, seat):
     """Capture one seat's window and deliver its player's keys until the room stops."""
-    if room.host:
-        find = room.host.window
-        capture = room.host.grab
-        deliver = room.host.send_keys
+    if seat.host:
+        find = seat.host.window
+        capture = seat.host.grab
+        deliver = seat.host.send_keys
     else:
         import ctypes
         import win32gui
@@ -552,7 +581,7 @@ def run_seat(room, seat):
                 seat.hwnd = hwnd
                 if not hwnd:
                     if seat.frame or seat.raw: seat.publish(b'')
-                    seat.pending.clear()
+                    seat.pending = []
                     seat.held.clear()
             if not hwnd:
                 last = jpeg_mark = None
@@ -579,7 +608,11 @@ def run_seat(room, seat):
                     last_raw = started
                     last = mark
                 if jpeg:
-                    data = io.BytesIO(); image.save(data, 'JPEG', quality=88)
+                    picture_image = image
+                    if seat.host:
+                        picture_image = image.copy()
+                        picture_image.thumbnail((640, 360))
+                    data = io.BytesIO(); picture_image.save(data, 'JPEG', quality=74 if seat.host else 88)
                     jpeg = data.getvalue()
                     picture = encoder.encode(jpeg, seat.seq + 1)
                     with seat.lock:
@@ -855,7 +888,7 @@ def make_handler(room):
             state = {'sent': 0, 'acked': 0, 'closed': False, 'cond': threading.Condition(), 'times': [], 'trip': math.inf}
             if version == 3:
                 from video import RelayVideo
-                state['flow'], push = RelayVideo(), self.ws_push_video
+                state['flow'], push = RelayVideo(constrained=bool(seat.host)), self.ws_push_video
             elif version == 2:
                 state['flow'], push = Flow(), self.ws_push_v2
             else:
@@ -980,7 +1013,7 @@ def make_handler(room):
                 want = data.get('want')
                 seat = room.join(data['client'], want if isinstance(want, int) else None)
                 if not seat: self.reply(409, {'seats': room.summary()}); return
-                result = {'seat': seat.index + 1, 'game': room.game, 'seats': room.summary(), 'keys': sorted(VK), 'audio': room.audio,
+                result = {'seat': seat.index + 1, 'game': room.game, 'seats': room.summary(), 'keys': sorted(VK), 'audio': room.has_audio(seat),
                           'stream': {'version': 2, 'video': room.video, 'rtc': bool(room.realtime),
                                      'ice': room.realtime.ice_servers if room.realtime else []}}
                 if room.picker:
@@ -1025,7 +1058,7 @@ def main():
     parser.add_argument('--no-webrtc', action='store_true', help='Use adaptive WebSocket pictures instead of direct WebRTC')
     parser.add_argument('--low-latency', action='store_true', help='Use hardware H.264 when available, with adaptive pictures as fallback')
     parser.add_argument('--token-file', help='Private local file for keeping the same invitation URL across restarts')
-    parser.add_argument('--linux-host', action='store_true', help='Host one catalog seat in a private X11 display on Linux')
+    parser.add_argument('--linux-host', action='store_true', help='Host catalog seats on private X11 displays on Linux')
     parser.add_argument('--linux-gpu', action='store_true', help='Use headless Weston and Xwayland for Linux game rendering')
     args = parser.parse_args()
     if args.check_catalog is not None and args.catalog is not None:
@@ -1043,8 +1076,8 @@ def main():
     if args.linux_gpu and not args.linux_host:
         parser.error('--linux-gpu requires --linux-host')
     if args.linux_host:
-        if sys.platform != 'linux' or not picker or args.seats != 1:
-            parser.error('--linux-host requires a Linux single-seat catalog room')
+        if sys.platform != 'linux' or not picker:
+            parser.error('--linux-host requires a Linux catalog room')
         if args.audio_helper or args.companion or args.visible or args.host_sound:
             parser.error('--linux-host manages its own display and audio')
     elif os.name != 'nt':
@@ -1058,16 +1091,15 @@ def main():
     try: token = room_token(args.token_file)
     except (OSError, ValueError) as exc: parser.error(str(exc))
     room = Room(token, seats, game, park=not args.visible, audio=bool(args.audio_helper), catalog=catalog, picker=picker)
-    if args.linux_host:
-        from linux_host import X11Host
-        host = X11Host(accelerated=args.linux_gpu)
-        signal.signal(signal.SIGTERM, stop_linux_room)
-        signal.signal(signal.SIGINT, stop_linux_room)
-    else:
-        host = nullcontext()
-    with host as room.host:
-        if room.host:
-            room.audio = room.host.monitor is not None
+    with ExitStack() as resources:
+        if args.linux_host:
+            from linux_host import X11Host, capture_authority
+            signal.signal(signal.SIGTERM, stop_linux_room)
+            signal.signal(signal.SIGINT, stop_linux_room)
+            room.host = True
+            for seat in seats:
+                seat.host = resources.enter_context(X11Host(accelerated=args.linux_gpu, seat=seat.index + 1))
+            resources.enter_context(capture_authority([seat.host for seat in seats]))
         serve_room(room, args)
 
 
@@ -1109,8 +1141,8 @@ def serve_room(room, args):
         worker.start()
         workers.append(worker)
         if args.audio_helper: threading.Thread(target=run_audio, args=(room, seat, str(Path(args.audio_helper).resolve()), args.pid), daemon=True).start()
-        if room.host and room.audio:
-            audio = threading.Thread(target=room.host.audio, args=(room, seat), daemon=True)
+        if seat.host and seat.host.monitor:
+            audio = threading.Thread(target=seat.host.audio, args=(room, seat), daemon=True)
             audio.start()
             workers.append(audio)
     address = f'http://127.0.0.1:{args.port}'

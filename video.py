@@ -10,8 +10,10 @@ TIME_BASE = Fraction(1, 90_000)
 
 
 class H264:
-    def __init__(self, bitrate=BITRATE):
+    def __init__(self, bitrate=BITRATE, size=(WIDTH, HEIGHT), constrained=False):
         self.bitrate = bitrate
+        self.width, self.height = size
+        self.constrained = constrained
         self.codec = None
         self.started = None
         self.last_pts = -1
@@ -25,10 +27,13 @@ class H264:
             'libx264': {'preset': 'ultrafast', 'tune': 'zerolatency',
                         'x264-params': 'repeat-headers=1:scenecut=0'},
         }
+        if self.constrained:
+            kbps = self.bitrate // 1000
+            options['libx264']['x264-params'] += f':vbv-maxrate={kbps}:vbv-bufsize={kbps // 4}'
         for name, settings in options.items():
             try:
                 codec = av.CodecContext.create(name, 'w')
-                codec.width, codec.height = WIDTH, HEIGHT
+                codec.width, codec.height = self.width, self.height
                 codec.pix_fmt = 'yuv420p'
                 codec.time_base, codec.framerate = TIME_BASE, Fraction(FPS)
                 codec.bit_rate = self.bitrate
@@ -50,12 +55,13 @@ class H264:
         if self.started is None:
             self.started = captured
         # Letterbox instead of stretching 4:3 and ultrawide games.
-        if abs(image.width * HEIGHT - image.height * WIDTH) > max(WIDTH, HEIGHT) * 2:
+        width, height = self.width, self.height
+        if abs(image.width * height - image.height * width) > max(width, height) * 2:
             from PIL import Image, ImageOps
-            fitted = ImageOps.contain(image, (WIDTH, HEIGHT), Image.Resampling.BILINEAR)
-            image = Image.new('RGB', (WIDTH, HEIGHT))
-            image.paste(fitted, ((WIDTH - fitted.width) // 2, (HEIGHT - fitted.height) // 2))
-        frame = av.VideoFrame.from_image(image).reformat(width=WIDTH, height=HEIGHT, format='yuv420p')
+            fitted = ImageOps.contain(image, (width, height), Image.Resampling.BILINEAR)
+            image = Image.new('RGB', (width, height))
+            image.paste(fitted, ((width - fitted.width) // 2, (height - fitted.height) // 2))
+        frame = av.VideoFrame.from_image(image).reformat(width=width, height=height, format='yuv420p')
         frame.pts = self.last_pts = max(self.last_pts + 1, round((captured - self.started) / TIME_BASE))
         frame.time_base = TIME_BASE
         if keyframe:
@@ -65,16 +71,18 @@ class H264:
 
 class RelayVideo:
     """Encode the latest capture only when there is room on the wire."""
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, *, constrained=False):
         self.clock = clock
         self.pending = {}
-        self.rate = BITRATE
+        self.rate = 750_000 if constrained else BITRATE
+        self.min_rate = 200_000 if constrained else 400_000
+        self.max_rate = 1_300_000 if constrained else 2_500_000
         self.rtt = .08
         self.minimum = None
         self.adjusted = -1.0
         self.next = 0
         self.sent = 0
-        self.encoder = H264(self.rate)
+        self.encoder = H264(self.rate, (640, 360) if constrained else (WIDTH, HEIGHT), constrained)
         self.force = True
 
     def reset(self):
@@ -84,7 +92,7 @@ class RelayVideo:
     def ready(self, frame):
         now = self.clock()
         if self.pending and now - next(iter(self.pending.values()))[0] > max(.65, self.rtt * 4):
-            self.rate = max(400_000, int(self.rate * .65))
+            self.rate = max(self.min_rate, int(self.rate * .65))
             self.reset()
         budget = max(18_000, min(100_000, self.rate / 8 * (self.rtt + .065)))
         return (frame is not None and (frame[0] != self.sent or self.force) and now >= self.next
@@ -118,8 +126,8 @@ class RelayVideo:
         self.rtt = .85 * self.rtt + .15 * elapsed
         if now - self.adjusted > .5:
             if elapsed > self.minimum + max(.045, self.minimum * .65):
-                self.rate = max(400_000, int(self.rate * .8))
+                self.rate = max(self.min_rate, int(self.rate * .8))
             else:
-                self.rate = min(2_500_000, int(self.rate * 1.07))
+                self.rate = min(self.max_rate, int(self.rate * 1.07))
             self.adjusted = now
         self.pending = {n: value for n, value in self.pending.items() if n > seq}

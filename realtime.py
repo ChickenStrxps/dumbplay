@@ -267,7 +267,7 @@ class Engine:
                     if transceiver.sender is sender:
                         transceiver.setCodecPreferences([c for c in RTCRtpSender.getCapabilities('video').codecs
                                                          if c.mimeType.lower() == 'video/h264'])
-            if room.audio:
+            if room.has_audio(seat):
                 track = Audio()
                 sender = pc.addTrack(track)
                 # Opus is negotiated by both sides; never send raw PCM over the internet.

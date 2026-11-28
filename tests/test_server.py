@@ -12,6 +12,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 from http.server import ThreadingHTTPServer
+from linux_host import X11Host
 import server
 
 JSON = {"Content-Type": "application/json"}
@@ -87,6 +88,115 @@ class CatalogTest(unittest.TestCase):
                     server.load_catalog(self.catalog)
 
 
+class SessionCleanupTest(unittest.TestCase):
+    def test_failed_linux_teardown_blocks_replacement_and_preserves_other_seat(self):
+        fixture = Path(__file__).resolve()
+        games = {name: server.CatalogGame(name, name.title(), fixture, fixture.parent)
+                 for name in ('red', 'green', 'blue')}
+        first, second = server.Seat(0), server.Seat(1)
+        room = server.Room('secret', [first, second], catalog=games, picker=True)
+        for seat, name, client in ((first, 'red', 'browser-one'), (second, 'blue', 'browser-two')):
+            seat.host = X11Host(seat=seat.index + 1)
+            seat.host.command = Mock()
+            seat.host.launch = Mock(side_effect=lambda game: Mock())
+            room.join(client)
+            self.assertEqual(room.select(seat, client, 0, name)[0], 202)
+            server.sync_selection(room, seat)
+            seat.phase, seat.hwnd = 'playing', 'fixture-window'
+        previous, unaffected = first.proc, second.proc
+        room.press(first, [('KeyZ', True)], 'browser-one', 1)
+        room.press(second, [('KeyX', True)], 'browser-two', 1)
+        first.host.command.assert_not_called()
+        second.host.command.assert_not_called()
+        first.host.send_keys(first)
+        second.host.send_keys(second)
+        first.host.command.side_effect = subprocess.TimeoutExpired('xdotool', 1)
+        room.press(first, [('KeyZ', False)], 'browser-one', 1)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            first.host.send_keys(first)
+        self.assertEqual(first.host.pressed, {'z'})
+        self.assertEqual(first.pending, [('KeyZ', False)])
+        previous.close.side_effect = [OSError('fixture close failure'), None]
+
+        self.assertEqual(room.select(first, 'browser-one', 1, 'green')[0], 202)
+        server.sync_selection(room, first)
+        self.assertIs(first.proc, previous)
+        self.assertEqual(first.phase, 'failed')
+        self.assertFalse(server.check_session(room, first, 0))
+        self.assertEqual(first.host.pressed, {'z'})
+        first.host.launch.assert_called_once_with(games['red'])
+
+        self.assertEqual(room.select(first, 'browser-one', 2, 'green')[0], 202)
+        server.sync_selection(room, first)
+        self.assertIsNone(first.proc)
+        self.assertEqual(first.phase, 'failed')
+        self.assertEqual(first.host.pressed, {'z'})
+        first.host.launch.assert_called_once_with(games['red'])
+        self.assertEqual(previous.close.call_count, 2)
+
+        second.publish(b'blue frame')
+        first.host.command.side_effect = None
+        self.assertEqual(room.select(first, 'browser-one', 3, 'green')[0], 202)
+        server.sync_selection(room, first)
+        first.host.command.assert_called_with('xdotool', 'keyup', '--delay', '0', 'z',
+                                              check=True, timeout=1)
+        first.host.launch.assert_called_with(games['green'])
+        self.assertFalse(first.host.pressed)
+        self.assertEqual(first.phase, 'starting')
+        self.assertIs(second.proc, unaffected)
+        unaffected.close.assert_not_called()
+        self.assertEqual((second.phase, second.held, second.host.pressed, second.frame),
+                         ('playing', {'KeyX'}, {'x'}, b'blue frame'))
+
+    def test_linux_key_commands_use_the_requested_timeout(self):
+        seat = server.Seat(0)
+        host = seat.host = X11Host()
+        seat.hwnd = 'fixture-window'
+        seat.pending = [('KeyZ', True)]
+        with patch('linux_host.subprocess.run') as command:
+            host.send_keys(seat)
+            command.assert_called_once_with(('xdotool', 'keydown', '--delay', '0', 'z'),
+                                            env=host.env, check=True, timeout=1)
+            self.assertEqual(host.pressed, {'z'})
+            host.release_keys()
+            command.assert_called_with(('xdotool', 'keyup', '--delay', '0', 'z'),
+                                       env=host.env, check=True, timeout=1)
+            self.assertFalse(host.pressed)
+
+    def test_linux_launcher_exit_keeps_the_live_group(self):
+        seat = server.Seat(0)
+        seat.host = X11Host()
+        room = server.Room('secret', [seat], picker=True)
+        seat.phase = 'playing'
+        process = seat.proc = Mock()
+        process.poll.return_value = 0
+        process.group_running.side_effect = [True, False]
+        self.assertTrue(server.check_session(room, seat, 0))
+        self.assertIs(seat.proc, process)
+        self.assertTrue(server.check_session(room, seat, .1))
+        self.assertFalse(server.check_session(room, seat, .5))
+        self.assertIsNone(seat.proc)
+        process.close.assert_called_once()
+
+    def test_departed_seat_retries_cleanup_without_another_guest(self):
+        seat = server.Seat(0)
+        room = server.Room('secret', [seat], picker=True)
+        room.join('browser-one')
+        process = seat.proc = Mock()
+        process.close.side_effect = [OSError('fixture close failure'), None]
+        room.leave('browser-one')
+        with patch('server.time.monotonic', return_value=10) as clock:
+            self.assertTrue(server.sync_selection(room, seat))
+            self.assertFalse(server.sync_selection(room, seat))
+            self.assertIs(seat.proc, process)
+            clock.return_value = 11
+            self.assertTrue(server.sync_selection(room, seat))
+        self.assertIsNone(seat.owner)
+        self.assertIsNone(seat.proc)
+        self.assertEqual(seat.phase, 'idle')
+        self.assertEqual(process.close.call_count, 2)
+
+
 class RoomTest(unittest.TestCase):
     def setUp(self):
         self.room = server.Room("secret", [server.Seat(0, title="a"), server.Seat(1, title="b")])
@@ -133,6 +243,14 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(self.join("browser-three")[0], 409)
         self.assertEqual(self.request("POST", "/secret/leave", {"client": "browser-one"})[0], 204)
         self.assertEqual(json.loads(self.join("browser-three")[1])["seat"], 1)
+
+    def test_linux_audio_is_advertised_for_the_seat_with_a_monitor(self):
+        first, second = self.room.seats
+        first.host = X11Host(seat=1)
+        second.host = X11Host(seat=2)
+        second.host.monitor = 'seat2.monitor'
+        self.assertFalse(json.loads(self.join('browser-one')[1])['audio'])
+        self.assertTrue(json.loads(self.join('browser-two')[1])['audio'])
 
     def test_picker_retries_reconnects_and_fences_old_input_and_frames(self):
         fixture = Path(__file__).resolve()

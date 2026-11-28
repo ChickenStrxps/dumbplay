@@ -31,7 +31,7 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 
 | Option | What it does |
 | --- | --- |
-| `--seats N` | Copies of `--exe` to run, 1 to 8. |
+| `--seats N` | Player seats in a catalog or `--exe` room, from 1 to 8. |
 | `--game NAME` | Control guide shown to players: a bundled name such as `disaster`, or a path to your own JSON profile. |
 | `--catalog PATH` | Offer the game library in the room. With `--exe` or `--title`, publish availability and keep the fixed game. |
 | `--with PATH` | Extra program to run with the room, such as the game's own server. |
@@ -39,7 +39,10 @@ Anyone with the link can watch a seat and send it controls. Share it only with t
 | `--visible` | Leave launched windows on the desktop. |
 | `--host-sound` | Let launched games play on your own speakers too. |
 | `--no-webrtc` | Use the adaptive WebSocket relay instead of trying a direct connection. |
+| `--low-latency` | Try H.264 video and fall back to adaptive JPEG pictures. |
 | `--token-file PATH` | Create or reuse a private invitation file so the URL survives restarts. |
+| `--linux-host` | Start a Linux catalog room with a private display per seat. |
+| `--linux-gpu` | Render Linux seats with headless Weston and Xwayland. Requires `--linux-host`. |
 
 ### Check a local game catalog
 
@@ -67,7 +70,7 @@ Install Xvfb, xauth, xdotool and the Python dependencies. For audio, also instal
 python server.py --linux-host --catalog PATH --seats 1 --token-file PRIVATE_PATH --no-webrtc --low-latency
 ```
 
-The Linux room launches one game at a time on a private 960×540 display. Point each catalog entry at a Linux executable or a host-managed launcher script, such as one that starts Wine with a dedicated prefix. Games receive browser keyboard events, including the keys mapped from a controller. The virtual display isolates capture and keyboard focus. Use a sandboxed launcher when the game also needs filesystem isolation.
+Each Linux seat launches its selected game on a private display and uses a separate audio sink when available. Start with one seat and measure playback before adding more. Point catalog entries at Linux executables or host-managed launchers. A launcher can use the one-based `DUMBPLAY_SEAT` environment variable to select a separate Wine prefix or other save directory for each seat. Games receive browser keyboard events, including the keys mapped from a controller. Use a sandboxed launcher when the game also needs filesystem isolation.
 
 For GPU rendering, add `--linux-gpu` and install Weston and Xwayland. Weston runs headlessly using the host graphics driver.
 
@@ -99,15 +102,15 @@ Launched games are turned down to near silence on your speakers so they do not i
 
 The page first tries WebRTC, with separate channels for controls and pictures and an Opus audio track. If direct connectivity fails, it switches to WebSocket automatically. The status shows **Direct** or **Relay**. The page/signalling URL still needs an HTTPS tunnel; WebRTC media takes a separate network route and is not carried through the tunnel. No webcam or microphone permission is requested.
 
-Every player's picture stream is paced separately, starting with a 2 Mbps budget and adapting up to 6 Mbps. When round trips grow, the host reduces the send rate and selects newer pictures instead of building an old-frame queue. This can reduce frame rate on a weak connection; it does not change the JPEG quality setting or resolution. It cannot guarantee spare bandwidth for other applications or remove network latency.
+Each player's JPEG stream starts with a 2 Mbps budget and adapts up to 6 Mbps. When round trips grow, the host reduces the send rate and selects newer pictures to keep delay down. On Linux, JPEG pictures are capped at 640×360 with quality 74. On Windows, they are capped at 1280×720 with quality 88. With `--low-latency`, the H.264 relay uses adaptive bitrate and a 640×360 preset for Linux seats.
 
-Small changes are sent as lossless regions of the same quality-88 JPEG pixels. Updates include all regions changed since the last painted receipt, so missing intermediate updates cannot leave stale tiles behind. The browser commits complete updates atomically. Missing chunks, invalid regions and stalled decodes request a full picture; regular full pictures and a receipt timeout provide additional recovery. Full JPEGs are used whenever patches would be larger.
+In JPEG mode, small changes are sent as lossless regions of the decoded picture. Each update includes all regions changed since the last painted receipt. The browser commits complete updates at once and requests a full picture when a chunk is missing, a region is invalid, or decoding stalls. Full JPEGs are also sent when patches would be larger.
 
 For networks that require TURN, set `DUMBPLAY_ICE_SERVERS` to a JSON array of browser-compatible ICE server objects before starting the host. The default uses Google's public STUN server and no paid relay. Without a reachable direct path or configured TURN server, WebSocket remains available. Credentials in this setting are sent only to players holding the room link; use scoped, short-lived TURN credentials.
 
 ## Limitations
 
-DumbPlay is an early prototype. Controls are keyboard messages sent to the game's window, not a virtual Xbox controller and not mouse input. Many games ignore such messages, some windows cannot be captured, and fullscreen-exclusive games may fail. Copies of a game share its settings and save files. Capture runs at up to 60 frames per second; the delivered rate depends on capture cost, changes on screen and the player's connection. WebRTC carries cumulative image updates rather than H.264 video, preserving the existing image quality. WebSocket audio uses WebCodecs Opus where supported; older browsers fall back to the original higher-bandwidth PCM audio. Console browsers have not been tested, and TV casting is not included.
+DumbPlay is an early prototype. Controls reach the game as keyboard events. Some games ignore background keys, and some windows, including fullscreen-exclusive games, may fail to capture. Concurrent copies can share saves and settings unless their launchers configure separate storage. Capture runs at up to 60 frames per second. The delivered rate depends on capture cost, changes on screen and the player's connection. WebRTC supports JPEG updates and can use H.264 when low-latency video is available. WebSocket audio uses Opus where WebCodecs supports it and otherwise uses PCM. Console browsers and TV casting are outside the tested setup.
 
 ![DumbPlay control flow](docs/assets/flow.gif)
 [Still image](docs/assets/flow.png)

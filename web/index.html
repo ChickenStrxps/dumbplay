@@ -95,11 +95,6 @@ kbd{font:.68rem var(--mono);border:1px solid var(--border2);border-bottom-width:
 .actions{display:flex;gap:.45rem;flex-wrap:wrap;justify-content:flex-end;max-width:16rem}
 .actions button:first-child{background:var(--deep);border-color:var(--pink)}
 footer{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-top:1px solid var(--border);margin-top:1.4rem;padding-top:1rem;font:.6rem var(--mono);letter-spacing:.06em;color:var(--muted)}
-.stage:fullscreen{display:flex;flex-direction:column;border:0;border-radius:0;background:#000}
-.stage:fullscreen .viewport{flex:1;min-height:0;aspect-ratio:auto}
-.stage:fullscreen .stage-foot{display:none}
-.stage:fullscreen .pad{position:absolute;left:0;right:0;bottom:0;border:0;opacity:.75;pointer-events:none}
-.stage:fullscreen .pad button{pointer-events:auto}
 body.catalog-room main{max-width:92rem;position:relative}
 .catalog-room .brand{font-size:clamp(1.55rem,4.4vw,3.9rem);letter-spacing:-.085em;text-transform:uppercase;line-height:1}
 .catalog-room .brand-mark{display:grid;place-items:center;width:clamp(2.25rem,5vw,3.3rem);aspect-ratio:1;border-radius:0;padding:0 .15rem .1rem 0}
@@ -116,6 +111,13 @@ body.catalog-room main{max-width:92rem;position:relative}
 .catalog-room .overlay-content{position:relative;z-index:1;justify-self:stretch;align-self:end;padding:2rem .45rem .25rem;text-align:left;background:linear-gradient(0deg,#000 0%,#000e 50%,#0000 100%)}
 .catalog-room .overlay h2{font-size:clamp(1.4rem,3.5vw,3.4rem);line-height:1.05;letter-spacing:-.06em;text-wrap:balance}
 .catalog-room .overlay pre{display:none}
+.stage.is-fullscreen{display:flex;flex-direction:column;border:0;border-radius:0;background:#000;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.stage.is-fullscreen .viewport{flex:1;min-height:0;aspect-ratio:auto;grid-template:minmax(0,1fr)/minmax(0,1fr)}
+.stage.is-fullscreen .stage-foot{display:none}
+.stage.is-fullscreen .pad{position:absolute;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom);border:0;opacity:.75;pointer-events:none}
+.stage.is-fullscreen .pad button{pointer-events:auto}
+html.stage-expanded{overflow:hidden;overscroll-behavior:none}
+.stage-expanded .stage.is-fullscreen{position:fixed;inset:0;z-index:100;height:100%;height:100dvh}
 #stars,#orbit{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #stars{position:fixed}
 @media(max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}.hero{padding:.9rem 0 .7rem}.steps{display:none}.brand small{display:none}.status .extra{display:none}}
@@ -137,7 +139,8 @@ body.catalog-room main{max-width:92rem;position:relative}
   <form class="picker" id="picker" hidden>
     <label for="game-picker">Game library</label>
     <select id="game-picker" disabled><option value="">Loading games…</option></select>
-    <button class="btn primary" id="launch" type="submit" disabled>Launch</button>
+    <button class="btn primary" id="launch" type="submit" aria-describedby="picker-warning" disabled>Launch</button>
+    <p id="picker-warning" role="status" hidden></p>
     <p id="picker-message" role="status" hidden></p>
   </form>
   <div class="layout">
@@ -277,6 +280,10 @@ function updatePicker() {
   launchButton.disabled = selecting || !seat || !gamePicker.value || current && phase !== 'failed';
   launchButton.textContent = current ? ({playing: 'Playing', starting: 'Starting…', switching: 'Switching…', failed: 'Retry'}[phase] || 'Launch')
     : phase === 'playing' ? 'Switch game' : 'Launch';
+  const warning = $('picker-warning');
+  const switching = seat && gamePicker.value && !current && phase === 'playing';
+  warning.textContent = switching ? `Save first. Switching closes ${game.name}.` : '';
+  warning.hidden = !switching;
 }
 async function loadCatalog(refresh = false) {
   if (catalogLoaded && !refresh) return;
@@ -317,7 +324,7 @@ function applySession(next) {
   updatePicker();
   pickerMessage(next.error);
   if (next.phase === 'idle') { setStatus('wait', 'Ready'); overlay('Choose a game', 'Pick a title from the library to start playing.'); }
-  else if (next.phase === 'failed') { setStatus('down', 'Game stopped'); overlay('Game stopped', next.error); }
+  else if (next.phase === 'failed') { setStatus('down', 'Game unavailable'); overlay('Game unavailable', next.error); }
   else starting();
 }
 async function refreshSession() {
@@ -335,7 +342,6 @@ async function refreshSession() {
 }
 setInterval(refreshSession, 650);
 gamePicker.addEventListener('change', () => { pickerMessage(); updatePicker(); });
-picker.addEventListener('focusin', () => releaseAll());
 picker.addEventListener('submit', async event => {
   event.preventDefault();
   if (launchButton.disabled || !playerSession) return;
@@ -468,7 +474,9 @@ async function flush() {
 }
 function lost() { seat = 0; playerSession = null; resetStream(); updatePicker(); }
 const releaseAll = () => [...held].forEach(code => key(code, false));
+const roomControl = 'button, input, select, textarea, summary, a, [contenteditable]';
 addEventListener('blur', releaseAll);
+document.addEventListener('focusin', e => { if (e.target.closest(roomControl)) releaseAll(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 addEventListener('pagehide', () => {
   if (seat && playerSession) {
@@ -477,8 +485,12 @@ addEventListener('pagehide', () => {
   activeStream?.close();
 });
 addEventListener('keydown', e => {
-  if (picker.contains(e.target) || (e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
-  e.preventDefault(); document.activeElement?.blur?.(); if (!e.repeat) key(e.code, true);
+  if (e.code === 'Escape' && exitExpandedStage()) { e.preventDefault(); return; }
+  if (!seat || (playerSession && playerSession.phase !== 'playing') || e.target.closest?.(roomControl) ||
+      (e.code === 'Tab' && (e.target !== $('screen') || e.shiftKey || !stage.classList.contains('is-fullscreen'))) ||
+      (e.ctrlKey && !e.code.startsWith('Control')) || e.metaKey || e.altKey || !allowed.has(e.code) || !$('scheme-menu').hidden) return;
+  e.preventDefault();
+  if (!e.repeat) key(e.code, true);
 });
 addEventListener('keyup', e => { if (held.has(e.code)) { e.preventDefault(); key(e.code, false); } });
 
@@ -539,7 +551,7 @@ function setScheme(name) {
   if (name === 'controller') { rows.push(row('Move', ['D-pad', 'Left stick'])); for (const a of actions) if (a.pad !== undefined) rows.push(row(a.label, padButtonNames(a.pad, padKind))); }
   if (name === 'touch') { rows.push(row('Move', ['Arrow pad'])); for (const a of actions) if (a.touch !== false) rows.push(row(a.label, [a.short || a.label])); }
   $('legend').replaceChildren(...rows.slice(0, 6)); $('more').hidden = rows.length <= 6; $('more-list').replaceChildren(...rows.slice(6));
-  $('scheme-note').textContent = {keyboard: 'Click the page once, then play. Letters, numbers and Enter also work for typing in the game.', controller: padKind ? `Names match your ${PAD_LAYOUTS[padKind]?.name || ''} controller. The game itself sees a keyboard, so its own on-screen prompts may show keys.`.replace('  ', ' ') : 'Plug in or pair an Xbox, PlayStation or Switch controller, then press any button. Button names switch to match it.', touch: 'Buttons appear under the game. Hold to keep moving. Fullscreen keeps them on top.'}[name];
+  $('scheme-note').textContent = {keyboard: 'Focus the game screen to play. In fullscreen, press Shift+Tab to return to room controls.', controller: padKind ? `Names match your ${PAD_LAYOUTS[padKind]?.name || ''} controller. The game itself sees a keyboard, so its own on-screen prompts may show keys.`.replace('  ', ' ') : 'Plug in or pair an Xbox, PlayStation or Switch controller, then press any button. Button names switch to match it.', touch: 'Buttons appear under the game. Hold to keep moving. Fullscreen keeps them on top.'}[name];
 }
 const menu = $('scheme-menu'), trigger = $('scheme');
 function toggleMenu(open) { menu.hidden = !open; trigger.setAttribute('aria-expanded', open); if (open) (menu.querySelector('[aria-selected=true]') || menu.firstElementChild).focus(); }
@@ -552,8 +564,38 @@ menu.addEventListener('keydown', e => {
   else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i + items.length - 1) % items.length].focus(); }
 });
 document.addEventListener('pointerdown', e => { if (!menu.hidden && !e.target.closest('.select')) toggleMenu(false); });
-$('fullscreen').addEventListener('click', () => { if (document.fullscreenElement) document.exitFullscreen(); else $('stage').requestFullscreen?.().catch(() => {}); });
-document.addEventListener('fullscreenchange', () => { $('fullscreen').textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen'; });
+const stage = $('stage'), fullscreenButton = $('fullscreen');
+const page = document.documentElement;
+function updateFullscreen() {
+  const active = document.fullscreenElement === stage || page.classList.contains('stage-expanded');
+  stage.classList.toggle('is-fullscreen', active);
+  fullscreenButton.textContent = active ? 'Exit fullscreen' : 'Fullscreen';
+}
+function exitExpandedStage() {
+  if (!page.classList.contains('stage-expanded')) return false;
+  page.classList.remove('stage-expanded');
+  updateFullscreen();
+  fullscreenButton.focus({preventScroll: true});
+  return true;
+}
+fullscreenButton.addEventListener('click', async () => {
+  if (document.fullscreenElement === stage) {
+    await document.exitFullscreen();
+    return;
+  }
+  if (exitExpandedStage()) return;
+  if (document.fullscreenEnabled && stage.requestFullscreen) {
+    try {
+      await stage.requestFullscreen();
+      return;
+    } catch {
+      // Some mobile browsers and embedded tabs deny element fullscreen.
+    }
+  }
+  page.classList.add('stage-expanded');
+  updateFullscreen();
+});
+document.addEventListener('fullscreenchange', updateFullscreen);
 
 /* Sound: 44.1 kHz stereo from the host, scheduled just ahead of the clock. The host plays
    its copy almost silently, so the gain it reports brings yours back to normal. */
